@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上海历史卫星图 · 个人笔记</title>
+<meta name="description" content="1980、1994、2000、2010 四张上海历史卫星影像，按拍摄年份从早到晚排列，可查看大图并下载原始文件。">
+<link rel="stylesheet" href="./assets/style.css">
+<script>(function(){var t=null;try{t=localStorage.getItem('pn-theme')}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.setAttribute('data-theme',t)})();</script>
+<style>
+  .note-head{padding:46px 20px 8px}
+  .note-head .inner{max-width:var(--maxw);margin:0 auto}
+  .note-head h1{font-size:34px;color:var(--blue-deep);font-weight:800;letter-spacing:1px;margin-bottom:10px}
+  .note-head .meta{color:var(--muted);font-size:14px;display:flex;gap:8px;flex-wrap:wrap}
+  .note-head .meta .pill{background:var(--sky);color:var(--blue);padding:3px 12px;border-radius:999px;font-size:13px}
+  .breadcrumb{font-size:14px;color:var(--muted);margin-bottom:14px}
+  .breadcrumb a{color:var(--blue)}
+  .lead{font-size:17px;line-height:1.9}
+
+  /* 年份跳转条 */
+  .years{display:flex;gap:10px;flex-wrap:wrap;margin:22px 0 6px}
+  .years a{
+    background:var(--surface);border:1px solid var(--line);color:var(--blue);
+    padding:7px 18px;border-radius:999px;font-size:14px;font-weight:600;transition:.15s;
+  }
+  .years a:hover{background:var(--sky);border-color:var(--blue)}
+
+  /* 每个年份一张大图，按时间从早到晚纵向排列 */
+  .shot{
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:22px;margin-top:26px;scroll-margin-top:80px;
+  }
+  .shot-head{display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;margin-bottom:14px}
+  .shot-head .year{font-size:44px;font-weight:800;line-height:1;color:var(--blue-deep);letter-spacing:1px}
+  .shot-head h2{font-size:18px;color:var(--ink);font-weight:700}
+  .shot-head p{font-size:14px;color:var(--muted);margin-top:2px}
+  .shot figure{margin:0}
+  .shot .preview{
+    width:100%;height:auto;border-radius:10px;border:1px solid var(--line);
+    cursor:zoom-in;transition:.2s;background:var(--sky-soft);
+  }
+  .shot .preview:hover{box-shadow:0 8px 24px var(--shadow)}
+  .shot figcaption{font-size:13px;color:var(--muted);margin-top:9px;line-height:1.6}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+  .btn-zoom,.btn-dl{
+    display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;
+    font-size:14px;font-weight:600;font-family:inherit;cursor:pointer;transition:.15s;text-decoration:none;
+  }
+  .btn-zoom{background:var(--surface);border:1px solid var(--line);color:var(--blue)}
+  .btn-zoom:hover{background:var(--sky)}
+  .btn-dl{background:var(--blue-fill);border:1px solid var(--blue-fill);color:#fff}
+  .btn-dl:hover{background:var(--blue-fill-hover)}
+  .btn-dl span{font-size:12px;font-weight:400;opacity:.85}
+
+  /* 原生放大层，不依赖任何库 */
+  .lightbox{
+    position:fixed;inset:0;z-index:100;background:rgba(6,12,22,.94);
+    display:flex;align-items:center;justify-content:center;cursor:zoom-out;padding:16px;
+  }
+  .lightbox[hidden]{display:none}
+  .lightbox img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}
+  .lb-close{
+    position:absolute;top:16px;right:20px;width:38px;height:38px;border-radius:50%;
+    background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);
+    color:#fff;font-size:23px;line-height:1;cursor:pointer;font-family:inherit;
+  }
+  @media(max-width:640px){
+    .note-head h1{font-size:26px}
+    .shot{padding:14px}
+    .shot-head{gap:10px}
+    .shot-head .year{font-size:34px}
+    .actions .btn-zoom,.actions .btn-dl{flex:1 1 auto;justify-content:center}
+  }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="nav-inner">
+    <div class="brand">个人笔记 <span class="plane">📝</span></div>
+    <nav class="nav-links">
+      <a href="./index.html">旅行</a>
+      <a href="./sports.html">运动</a>
+      <a href="./notes.html" class="active">笔记</a>
+      <a href="./visit.html">参观</a>
+      <a href="./about.html">关于</a>
+    </nav>
+    <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深色 / 浅色模式" title="切换深色 / 浅色模式">
+      <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+
+<section class="note-head">
+  <div class="inner">
+    <div class="breadcrumb"><a href="./notes.html">笔记</a> / 上海历史卫星图</div>
+    <h1>上海历史卫星图</h1>
+    <div class="meta">
+      <span class="pill">1980 – 2010</span>
+      <span class="pill">4 张影像</span>
+      <span class="pill">原图可下载</span>
+    </div>
+  </div>
+</section>
+
+<main class="wrap" style="padding-top:22px">
+  <article class="prose" style="max-width:none">
+    <p class="lead">四张不同年份的上海历史卫星影像，按拍摄年份从早到晚排列。页面里是便于快速浏览的预览图；点击图片可放大查看，需要原始文件时点「下载原图」直接取回（单张约 0.5–1 GB）。</p>
+
+    <nav class="years" aria-label="按年份跳转">
+      <a href="#y1980">1980</a>
+      <a href="#y1994">1994</a>
+      <a href="#y2000">2000</a>
+      <a href="#y2010">2010</a>
+    </nav>
+
+    <div class="shots">
+
+      <section class="shot" id="y1980">
+        <div class="shot-head">
+          <span class="year">1980</span>
+          <div><h2>1980.09.12</h2><p>灰度卫星影像 · 原始 TIF</p></div>
+        </div>
+        <figure>
+          <img class="preview" src="./assets/shanghai/1980.jpg" alt="1980 年 9 月 12 日上海卫星影像预览" loading="lazy">
+          <figcaption>预览图为便于网页浏览压缩后的版本；原图是 37240 × 24779 的灰度 TIF。</figcaption>
+        </figure>
+        <div class="actions">
+          <button class="btn-zoom" type="button">查看大图</button>
+          <a class="btn-dl" href="/img/originals/1980.tif?dl=1" download="shanghai-1980.tif">下载原图 <span>TIF · 880 MB</span></a>
+        </div>
+      </section>
+
+      <section class="shot" id="y1994">
+        <div class="shot-head">
+          <span class="year">1994</span>
+          <div><h2>1994 年上海历史影像图</h2><p>原始 JPG</p></div>
+        </div>
+        <figure>
+          <img class="preview" src="./assets/shanghai/1994.jpg" alt="1994 年上海历史卫星影像预览" loading="lazy">
+          <figcaption>预览图为便于网页浏览压缩后的版本；原图是 28429 × 24893 的 JPG。</figcaption>
+        </figure>
+        <div class="actions">
+          <button class="btn-zoom" type="button">查看大图</button>
+          <a class="btn-dl" href="/img/originals/1994.jpg?dl=1" download="shanghai-1994.jpg">下载原图 <span>JPG · 752 MB</span></a>
+        </div>
+      </section>
+
+      <section class="shot" id="y2000">
+        <div class="shot-head">
+          <span class="year">2000</span>
+          <div><h2>2000.05.20</h2><p>原始 JPG</p></div>
+        </div>
+        <figure>
+          <img class="preview" src="./assets/shanghai/2000.jpg" alt="2000 年 5 月 20 日上海卫星影像预览" loading="lazy">
+          <figcaption>预览图为便于网页浏览压缩后的版本；原图是 27196 × 29845 的 JPG。</figcaption>
+        </figure>
+        <div class="actions">
+          <button class="btn-zoom" type="button">查看大图</button>
+          <a class="btn-dl" href="/img/originals/2000.jpg?dl=1" download="shanghai-2000.jpg">下载原图 <span>JPG · 529 MB</span></a>
+        </div>
+      </section>
+
+      <section class="shot" id="y2010">
+        <div class="shot-head">
+          <span class="year">2010</span>
+          <div><h2>2010.08.13</h2><p>原始 TIF</p></div>
+        </div>
+        <figure>
+          <img class="preview" src="./assets/shanghai/2010.jpg" alt="2010 年 8 月 13 日上海卫星影像预览" loading="lazy">
+          <figcaption>预览图为便于网页浏览压缩后的版本；原图是 16640 × 19968 的 TIF。</figcaption>
+        </figure>
+        <div class="actions">
+          <button class="btn-zoom" type="button">查看大图</button>
+          <a class="btn-dl" href="/img/originals/2010.tif?dl=1" download="shanghai-2010.tif">下载原图 <span>TIF · 951 MB</span></a>
+        </div>
+      </section>
+
+    </div>
+
+    <p style="margin-top:30px"><a href="./notes.html">← 返回笔记</a></p>
+  </article>
+</main>
+
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lb-close" type="button" aria-label="关闭大图">×</button>
+  <img alt="卫星影像放大查看">
+</div>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <div>© 2026 个人笔记</div>
+    <div><a href="./about.html">关于本站</a> · stephenlinsgh.eu.cc</div>
+  </div>
+</footer>
+
+<script src="./assets/theme.js"></script>
+<script>
+(function(){
+  var lb = document.getElementById('lightbox');
+  var lbImg = lb.querySelector('img');
+  function open(src, alt){
+    lbImg.src = src;
+    lbImg.alt = alt || '';
+    lb.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+  function close(){
+    lb.hidden = true;
+    lbImg.removeAttribute('src');
+    document.body.style.overflow = '';
+  }
+  function bindZoom(btn){
+    btn.addEventListener('click', function(){
+      var shot = btn.closest('.shot');
+      var im = shot && shot.querySelector('.preview');
+      if (im) open(im.currentSrc || im.src, im.alt);
+    });
+  }
+  var previews = document.querySelectorAll('.preview');
+  for (var i = 0; i < previews.length; i++){
+    previews[i].addEventListener('click', function(){
+      open(this.currentSrc || this.src, this.alt);
+    });
+  }
+  var zooms = document.querySelectorAll('.btn-zoom');
+  for (var j = 0; j < zooms.length; j++) bindZoom(zooms[j]);
+  lb.addEventListener('click', close);
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && !lb.hidden) close();
+  });
+})();
+</script>
+</body>
+</html>

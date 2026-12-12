@@ -78,6 +78,10 @@ async function ensureSchema(db) {
   // 2026-10-22：这篇改过标题，把库里的旧值迁过来。
   // 只在标题还是旧文案时才改，用户手动改过的不覆盖；重复执行也安全。
   await db.exec("UPDATE posts SET title='如何区分波音、空客和商飞的客机' WHERE slug='note-plane-spotting' AND title='眼力大挑战：认出 A320、B737 和 C919'")
+  // 2026-12-12：上海历史卫星图是独立静态页（原图存 R2，不进 /post/）。
+  // 这里给它一条列表记录，让它和其它笔记一样出现在栏目与搜索结果里；
+  // cover 留空，走「无封面显示标题首字」的规则。slug 已存在就不动用户改过的内容。
+  await db.exec("INSERT INTO posts (slug,title,category,summary,content,cover,created_at,updated_at) SELECT 'note-shanghai-satellite','上海历史卫星图','notes','1980、1994、2000、2010 四张上海历史卫星影像，按年份从早到晚排列，可查看大图并下载原图。','',NULL,1797061945296,1797061945296 WHERE NOT EXISTS (SELECT 1 FROM posts WHERE slug='note-shanghai-satellite')")
   schemaReady = true
 }
 
@@ -1218,6 +1222,10 @@ app.get('/img/*', async (c) => {
   obj.writeHttpMetadata(headers)
   headers.set('etag', obj.httpEtag)
   headers.set('cache-control', 'public, max-age=31536000, immutable')
+  // ?dl=1 时按附件下载（大尺寸原图用），普通 <img>/<video> 请求不受影响
+  if (c.req.query('dl')) {
+    headers.set('content-disposition', 'attachment; filename="' + key.split('/').pop() + '"')
+  }
   return new Response(obj.body, { headers })
 })
 

@@ -310,7 +310,8 @@
   // 个别文章本身是互动页面（3D 游戏等），卡片直接跳原静态页，
   // 不进数据库文章页，否则游戏本体就没了。
   var LEGACY_PAGES = {
-    'note-plane-spotting': '/note-plane-spotting.html'
+    'note-plane-spotting': '/note-plane-spotting.html',
+    'note-shanghai-satellite': '/note-shanghai-satellite.html'
   }
 
   function card(p, showCat) {
