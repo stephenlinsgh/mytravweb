@@ -1216,16 +1216,55 @@ app.get('/img/*', async (c) => {
   let key
   try { key = decodeURIComponent(c.req.path.slice(5)) } catch { return c.text('Bad request', 400) }
   if (!/^[\w./-]+$/.test(key) || key.includes('..')) return c.text('Bad request', 400)
-  const obj = await c.env.MEDIA.get(key)
-  if (!obj) return c.text('图片不存在', 404)
+
+  // 先取元数据：拿大小给 Content-Length / Range 用，也避免整对象先读一遍
+  const head = await c.env.MEDIA.head(key)
+  if (!head) return c.text('图片不存在', 404)
+
   const headers = new Headers()
-  obj.writeHttpMetadata(headers)
-  headers.set('etag', obj.httpEtag)
-  headers.set('cache-control', 'public, max-age=31536000, immutable')
+  head.writeHttpMetadata(headers)
+  if (!headers.has('cache-control')) headers.set('cache-control', 'public, max-age=31536000, immutable')
+  headers.set('etag', head.httpEtag)
+  headers.set('accept-ranges', 'bytes')
   // ?dl=1 时按附件下载（大尺寸原图用），普通 <img>/<video> 请求不受影响
   if (c.req.query('dl')) {
     headers.set('content-disposition', 'attachment; filename="' + key.split('/').pop() + '"')
   }
+
+  const size = head.size
+  const rangeHeader = c.req.header('range')
+  if (rangeHeader) {
+    // 只处理单区间（bytes=a-b / a- / -n）；多区间按整份返回，浏览器不会用这种写法
+    const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+    const invalid = () => new Response(null, {
+      status: 416,
+      headers: { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes' }
+    })
+    if (!m || (m[1] === '' && m[2] === '')) return invalid()
+
+    let start, end
+    if (m[1] === '') {
+      const suffix = parseInt(m[2], 10)
+      if (!suffix) return invalid()
+      start = Math.max(0, size - suffix)
+      end = size - 1
+    } else {
+      start = parseInt(m[1], 10)
+      end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2], 10), size - 1)
+    }
+    if (start > end || start >= size) return invalid()
+
+    const part = await c.env.MEDIA.get(key, { range: { offset: start, length: end - start + 1 } })
+    if (!part) return c.text('图片不存在', 404)
+    headers.set('content-range', `bytes ${start}-${end}/${size}`)
+    headers.set('content-length', String(end - start + 1))
+    return new Response(part.body, { status: 206, headers })
+  }
+
+  const obj = await c.env.MEDIA.get(key)
+  if (!obj) return c.text('图片不存在', 404)
+  // 显式给总长度：否则大文件下载时浏览器看不到总大小和进度
+  headers.set('content-length', String(size))
   return new Response(obj.body, { headers })
 })
 
