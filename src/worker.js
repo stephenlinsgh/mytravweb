@@ -75,6 +75,13 @@ async function ensureSchema(db) {
   if (schemaReady) return
   await db.exec('CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL DEFAULT \'notes\', summary TEXT NOT NULL DEFAULT \'\', content TEXT NOT NULL DEFAULT \'\', cover TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)')
   await db.exec('CREATE INDEX IF NOT EXISTS idx_posts_cat ON posts(category, created_at DESC)')
+  // 2026-12-15：留言板。访客无需登录即可留言，ip/ua 只用于限流，不对外显示。
+  await db.exec('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, content TEXT NOT NULL, ip TEXT, ua TEXT, created_at INTEGER NOT NULL)')
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(created_at DESC)')
+  // 2026-12-15：留言回复。老库已有 messages 表，用 ALTER 迁移；重复执行会报「列已存在」，忽略即可。
+  for (const col of ["ALTER TABLE messages ADD COLUMN reply TEXT NOT NULL DEFAULT ''", 'ALTER TABLE messages ADD COLUMN replied_at INTEGER']) {
+    try { await db.exec(col) } catch {}
+  }
   // 2026-10-22：这篇改过标题，把库里的旧值迁过来。
   // 只在标题还是旧文案时才改，用户手动改过的不覆盖；重复执行也安全。
   await db.exec("UPDATE posts SET title='如何区分波音、空客和商飞的客机' WHERE slug='note-plane-spotting' AND title='眼力大挑战：认出 A320、B737 和 C919'")
@@ -215,6 +222,19 @@ const ADMIN_PAGE = `<!doctype html>
   .draft-item:hover .t{color:var(--blue)}
   .draft-item .t{font-size:16px;font-weight:500}
   .draft-item .m{font-size:12px;color:var(--muted);margin-top:3px}
+  /* 留言管理 */
+  .msg-item{padding:14px 0;border-bottom:1px solid var(--line)}
+  .msg-item:last-child{border-bottom:none}
+  .msg-item .head{display:flex;align-items:center;gap:10px;margin-bottom:7px;flex-wrap:wrap}
+  .msg-item .n{font-weight:600;color:var(--blue);font-size:15px}
+  .msg-item .t{font-size:12px;color:var(--muted)}
+  .msg-item .badge{font-size:12px;border-radius:999px;padding:1px 10px;font-weight:500}
+  .msg-item .badge.no{background:#fdecea;color:#c0392b}
+  .msg-item .badge.yes{background:#e6f7f1;color:#137a5a}
+  .msg-item .text{font-size:14px;white-space:pre-wrap;word-break:break-word;margin-bottom:10px}
+  .msg-item .reply-box{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
+  .msg-item .reply-box textarea{flex:1 1 320px;min-height:70px;resize:vertical;font-size:14px}
+  .msg-item .reply-box .acts{display:flex;flex-direction:column;gap:6px;margin:0}
 </style>
 </head>
 <body>
@@ -309,6 +329,17 @@ const ADMIN_PAGE = `<!doctype html>
         <button data-cat="visit">参观</button>
       </div>
       <div id="list"><div class="empty">加载中…</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>留言板管理</h2>
+      <div class="hint">回复留言后前台会显示站长回复；删除不可恢复。前端按回复状态显示颜色：未回复红、已回复绿。</div>
+      <div class="acts" style="margin:0 0 14px">
+        <button class="btn mini" id="msgRefreshBtn"
+                style="background:#fff;color:var(--blue);border:1px solid var(--line)">刷新留言</button>
+        <span class="msg" id="msgAdminMsg"></span>
+      </div>
+      <div id="msgAdminList"><div class="empty">加载中…</div></div>
     </div>
   </div>
 </main>
@@ -553,7 +584,7 @@ $('loginBtn').onclick = async () => {
       headers:{ 'Content-Type':'application/json' },
       body: JSON.stringify({ password: pw })
     })
-    if (r.ok) { $('pw').value=''; showApp(); load() }
+    if (r.ok) { $('pw').value=''; showApp(); load(); loadAdminMessages() }
     else { $('loginMsg').textContent = '密码不对，再试一次'; $('loginMsg').className='msg err' }
   } catch (e) {
     $('loginMsg').textContent = '网络出错：' + e.message; $('loginMsg').className='msg err'
@@ -880,11 +911,76 @@ $('importBtn').onclick = async function () {
   btn.disabled = false
 }
 
+// ---- 留言板管理 ----
+function msgAdminSay(text, cls) {
+  $('msgAdminMsg').textContent = text || ''
+  $('msgAdminMsg').className = 'msg' + (cls ? ' ' + cls : '')
+}
+async function loadAdminMessages() {
+  $('msgAdminList').innerHTML = '<div class="empty">加载中…</div>'
+  try {
+    var d = await api('/api/public/messages')
+    if (!Array.isArray(d.messages)) throw new Error(d.error || '读取失败')
+    var msgs = d.messages
+    if (!msgs.length) { $('msgAdminList').innerHTML = '<div class="empty">还没有留言</div>'; return }
+    var html = msgs.map(function (m) {
+      var replied = !!m.reply
+      var badge = replied
+        ? '<span class="badge yes">已回复</span>'
+        : '<span class="badge no">未回复</span>'
+      return '<div class="msg-item" data-id="' + esc(m.id) + '">' +
+        '<div class="head"><span class="n">' + esc(m.name) + '</span>' +
+        '<span class="t">' + fmtTime(m.created_at) + '</span>' + badge + '</div>' +
+        '<div class="text">' + esc(m.content) + '</div>' +
+        (replied ? '<div class="text" style="color:var(--green)">↳ ' + esc(m.reply) + '</div>' : '') +
+        '<div class="reply-box">' +
+          '<textarea data-reply placeholder="写回复，留空并保存可撤销回复">' + esc(m.reply || '') + '</textarea>' +
+          '<div class="acts">' +
+            '<button type="button" class="btn mini" data-act="reply">保存回复</button>' +
+            '<button type="button" class="btn mini danger" data-act="del">删除</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    }).join('')
+    $('msgAdminList').innerHTML = html
+  } catch (e) {
+    $('msgAdminList').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'
+  }
+}
+$('msgRefreshBtn').onclick = function () { msgAdminSay(''); loadAdminMessages() }
+$('msgAdminList').onclick = async function (e) {
+  var btn = e.target.closest('[data-act]')
+  if (!btn) return
+  var item = btn.closest('.msg-item')
+  var id = item.getAttribute('data-id')
+  var act = btn.getAttribute('data-act')
+  if (act === 'del') {
+    if (!confirm('删除这条留言？删了就找不回来了。')) return
+    try {
+      var d = await api('/api/admin/messages/' + id, { method: 'DELETE' })
+      if (d.error) throw new Error(d.error)
+      msgAdminSay('已删除', 'ok'); loadAdminMessages()
+    } catch (err) { msgAdminSay('删除失败：' + err.message, 'err') }
+    return
+  }
+  if (act === 'reply') {
+    var reply = item.querySelector('[data-reply]').value.trim()
+    btn.disabled = true
+    try {
+      var d2 = await api('/api/admin/messages/' + id + '/reply', {
+        method: 'PUT', body: JSON.stringify({ reply: reply })
+      })
+      if (d2.error) throw new Error(d2.error)
+      msgAdminSay(reply ? '回复已保存' : '已撤销回复', 'ok'); loadAdminMessages()
+    } catch (err) { msgAdminSay('保存失败：' + err.message, 'err'); btn.disabled = false }
+  }
+}
+
 // 进页面先试探登录状态。
 // showApp() 只负责显示界面，拉列表是另一件事 —— 这里必须显式 load()，
 // 否则刷新后台会停在「加载中…」。
 api('/api/me')
-  .then(() => { showApp(); load() })
+  .then(() => { showApp(); load(); loadAdminMessages() })
   .catch(showLogin)
 </script>
 </body>
@@ -1107,6 +1203,81 @@ app.post('/api/admin/import', requireAuth, async (c) => {
     }
   }
   return c.json({ ok: true, inserted, skipped, total: importedPosts.length, items })
+})
+
+/* ==========================================================================
+   五·B、留言板
+   --------------------------------------------------------------------------
+   访客无需登录即可留言，提交后立刻显示。前端用 textContent 渲染，
+   这里存原文；限流靠 IP + 蜜罐字段，挡住最常见的灌水机器人。
+   ========================================================================== */
+
+// 公开读取：只返回对外字段，ip / ua 绝不外泄
+app.get('/api/public/messages', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  await ensureSchema(c.env.DB)
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, name, content, created_at, reply, replied_at FROM messages ORDER BY created_at DESC, id DESC LIMIT 200'
+  ).all()
+  return c.json({ messages: results })
+})
+
+// 公开提交：限流 + 蜜罐 + 长度校验
+app.post('/api/messages', async (c) => {
+  await ensureSchema(c.env.DB)
+  const b = await c.req.json().catch(() => ({}))
+
+  // 蜜罐：真人看不到这个字段，填了就是机器人，假装成功让它闭嘴
+  if (b.website && String(b.website).trim()) return c.json({ ok: true })
+
+  const name = String(b.name || '').trim()
+  const content = String(b.content || '').trim()
+  if (!name || !content) return c.json({ error: '昵称和内容不能为空' }, 400)
+  if (name.length > 20) return c.json({ error: '昵称不能超过 20 字' }, 400)
+  if (content.length > 500) return c.json({ error: '留言不能超过 500 字' }, 400)
+
+  // 线上有 Cloudflare 的 cf-connecting-ip；本地 wrangler dev 没有，
+  // 用一个固定兜底值，让开发环境也能验证限流逻辑。
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'local-dev'
+  const ua = String(c.req.header('user-agent') || '').slice(0, 200)
+
+  // 同一 IP 10 秒内只能发一条（正常访客足够，机器人会被挡）
+  if (ip) {
+    const recent = await c.env.DB.prepare(
+      'SELECT created_at FROM messages WHERE ip=? ORDER BY created_at DESC LIMIT 1'
+    ).bind(ip).first()
+    if (recent && Date.now() - recent.created_at < 10000) {
+      return c.json({ error: '发得太快了，稍等几秒再试' }, 429)
+    }
+  }
+
+  const now = Date.now()
+  await c.env.DB.prepare(
+    'INSERT INTO messages (name, content, ip, ua, created_at) VALUES (?,?,?,?,?)'
+  ).bind(name, content, ip || null, ua || null, now).run()
+  return c.json({ ok: true, id: now })
+})
+
+// 管理接口：登录后回复留言。回复内容留空即撤销回复
+app.put('/api/admin/messages/:id/reply', requireAuth, async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id)) return c.json({ error: '无效留言' }, 400)
+  const b = await c.req.json().catch(() => ({}))
+  const reply = String(b.reply || '').trim()
+  if (reply.length > 1000) return c.json({ error: '回复不能超过 1000 字' }, 400)
+  const r = await c.env.DB.prepare('UPDATE messages SET reply=?, replied_at=? WHERE id=?')
+    .bind(reply, reply ? Date.now() : null, id).run()
+  if (!r.meta.changes) return c.json({ error: '留言不存在' }, 404)
+  return c.json({ ok: true, reply })
+})
+
+// 管理接口：登录后删除不当留言
+app.delete('/api/admin/messages/:id', requireAuth, async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id)) return c.json({ error: '无效留言' }, 400)
+  const r = await c.env.DB.prepare('DELETE FROM messages WHERE id=?').bind(id).run()
+  if (!r.meta.changes) return c.json({ error: '留言不存在' }, 404)
+  return c.json({ ok: true })
 })
 
 /* ==========================================================================

@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>留言板 · 个人笔记</title>
+<meta name="description" content="在个人笔记留言板留下你的想法，所有访问者都可以直接添加条目。">
+<link rel="stylesheet" href="./assets/style.css">
+<script>(function(){var t=null;try{t=localStorage.getItem('pn-theme')}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.setAttribute('data-theme',t)})();</script>
+<style>
+  .gb-form{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:22px;margin-bottom:34px}
+  .gb-form h3{font-size:18px;color:var(--blue-deep);margin-bottom:4px}
+  .gb-form .tip{color:var(--muted);font-size:13px;margin-bottom:16px}
+  .gb-form label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
+  .gb-form input,.gb-form textarea{
+    width:100%;border:1px solid var(--line);border-radius:9px;background:var(--surface);
+    color:var(--ink);padding:11px 13px;font-size:15px;font-family:inherit;line-height:1.6
+  }
+  .gb-form input:focus,.gb-form textarea:focus{outline:2px solid var(--sky);border-color:var(--blue)}
+  .gb-form textarea{min-height:110px;resize:vertical}
+  .gb-acts{display:flex;align-items:center;gap:14px;margin-top:16px;flex-wrap:wrap}
+  .gb-btn{background:var(--blue-fill);color:#fff;border:none;border-radius:9px;
+    padding:10px 22px;font-size:15px;font-family:inherit;font-weight:600;cursor:pointer}
+  .gb-btn:hover{background:var(--blue-fill-hover)}
+  .gb-btn:disabled{opacity:.55;cursor:not-allowed}
+  .gb-msg{font-size:14px;color:var(--muted)}
+  .gb-msg.ok{color:var(--accent)}
+  .gb-msg.err{color:#c0392b}
+  .gb-list{display:grid;gap:14px}
+  .gb-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px}
+  .gb-item .head{display:flex;align-items:center;gap:10px;margin-bottom:9px}
+  .gb-avatar{width:34px;height:34px;flex:0 0 auto;border-radius:50%;background:var(--sky);
+    color:var(--blue);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px}
+  .gb-item .name{font-weight:600;color:var(--blue-deep);font-size:15px}
+  .gb-item .time{color:var(--muted);font-size:12px;margin-left:auto}
+  .gb-item .badge{font-size:12px;border-radius:999px;padding:1px 10px;font-weight:500;white-space:nowrap}
+  .gb-item .badge.no{background:#fdecea;color:#c0392b}
+  .gb-item .badge.yes{background:#e6f7f1;color:#137a5a}
+  [data-theme="dark"] .gb-item .badge.no{background:#3a2226;color:#ff9b93}
+  [data-theme="dark"] .gb-item .badge.yes{background:#14352d;color:#57dfb1}
+  .gb-item .text{white-space:pre-wrap;word-break:break-word;color:var(--ink);font-size:15px}
+  .gb-item .reply{margin-top:12px;padding:11px 14px;border-left:3px solid var(--accent);
+    background:var(--sky-soft);border-radius:0 8px 8px 0}
+  .gb-item .reply .label{font-size:12px;color:var(--accent);font-weight:600;margin-bottom:3px}
+  .gb-item .reply .body{white-space:pre-wrap;word-break:break-word;color:var(--ink);font-size:15px}
+  .gb-empty{color:var(--muted);text-align:center;padding:44px 0;border:1px dashed var(--line);border-radius:var(--radius)}
+  /* 蜜罐：真人看不到 */
+  .gb-hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="nav-inner">
+    <div class="brand">个人笔记 <span class="plane">📝</span></div>
+    <nav class="nav-links">
+      <a href="./index.html">旅行</a>
+      <a href="./guestbook.html" class="active">留言板</a>
+      <a href="./sports.html">运动</a>
+      <a href="./notes.html">笔记</a>
+      <a href="./visit.html">参观</a>
+      <a href="./about.html">关于</a>
+    </nav>
+    <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深色 / 浅色模式" title="切换深色 / 浅色模式">
+      <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="wrap">
+  <h2 class="section-title">留言板</h2>
+  <p class="section-sub">想说什么就直接写下来，不需要登录，提交后立刻显示在这里。</p>
+
+  <form class="gb-form" id="gbForm" autocomplete="on">
+    <h3>添加一条留言</h3>
+    <div class="tip">昵称和内容都会公开显示，请勿留下个人信息。内容不超过 500 字。</div>
+    <label for="gbName">昵称</label>
+    <input id="gbName" name="name" maxlength="20" placeholder="怎么称呼你" required>
+    <label for="gbText">留言内容</label>
+    <textarea id="gbText" name="content" maxlength="500" placeholder="写下你想说的话…" required></textarea>
+    <!-- 蜜罐字段：机器人会填，真人看不到 -->
+    <div class="gb-hp"><label for="gbWebsite">网站</label><input id="gbWebsite" name="website" tabindex="-1" autocomplete="off"></div>
+    <div class="gb-acts">
+      <button class="gb-btn" id="gbSubmit" type="submit">发布留言</button>
+      <span class="gb-msg" id="gbMsg"></span>
+    </div>
+  </form>
+
+  <h3 style="font-size:17px;color:var(--blue-deep);margin-bottom:14px">全部留言 <span id="gbCount" style="color:var(--muted);font-size:14px;font-weight:400"></span></h3>
+  <div class="gb-list" id="gbList"><div class="gb-empty">加载中…</div></div>
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <div>© 2026 个人笔记</div>
+    <div><a href="./about.html">关于本站</a> · stephenlinsgh.eu.cc</div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id) }
+  var listEl = $('gbList')
+  var msgEl = $('gbMsg')
+
+  function say(text, cls) {
+    msgEl.textContent = text || ''
+    msgEl.className = 'gb-msg' + (cls ? ' ' + cls : '')
+  }
+  function pad(n) { return String(n).padStart(2, '0') }
+  function fmt(ts) {
+    var d = new Date(ts)
+    if (isNaN(d)) return ''
+    return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate()) +
+      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+  }
+  // 全部用 textContent 写入，留言内容不会被当成 HTML 执行
+  function render(items) {
+    $('gbCount').textContent = items.length ? '（' + items.length + '）' : ''
+    if (!items.length) {
+      listEl.innerHTML = '<div class="gb-empty">还没有留言，来写第一条吧。</div>'
+      return
+    }
+    listEl.textContent = ''
+    items.forEach(function (m) {
+      var item = document.createElement('div')
+      item.className = 'gb-item'
+      var head = document.createElement('div')
+      head.className = 'head'
+      var avatar = document.createElement('div')
+      avatar.className = 'gb-avatar'
+      avatar.textContent = String(m.name || '?').trim().charAt(0).toUpperCase() || '?'
+      var name = document.createElement('span')
+      name.className = 'name'
+      name.textContent = m.name
+      var time = document.createElement('span')
+      time.className = 'time'
+      time.textContent = fmt(m.created_at)
+      var badge = document.createElement('span')
+      badge.className = 'badge ' + (m.reply ? 'yes' : 'no')
+      badge.textContent = m.reply ? '已回复' : '未回复'
+      head.appendChild(avatar); head.appendChild(name); head.appendChild(time); head.appendChild(badge)
+      var text = document.createElement('div')
+      text.className = 'text'
+      text.textContent = m.content
+      item.appendChild(head); item.appendChild(text)
+      if (m.reply) {
+        var box = document.createElement('div')
+        box.className = 'reply'
+        var label = document.createElement('div')
+        label.className = 'label'
+        label.textContent = '站长回复'
+        var body = document.createElement('div')
+        body.className = 'body'
+        body.textContent = m.reply
+        box.appendChild(label); box.appendChild(body)
+        item.appendChild(box)
+      }
+      listEl.appendChild(item)
+    })
+  }
+  function load() {
+    fetch('/api/public/messages', { credentials: 'same-origin' })
+      .then(function (r) { return r.json() })
+      .then(function (d) {
+        if (!Array.isArray(d.messages)) throw new Error(d.error || '读取失败')
+        render(d.messages)
+      })
+      .catch(function (e) {
+        listEl.textContent = ''
+        var empty = document.createElement('div')
+        empty.className = 'gb-empty'
+        empty.textContent = '留言加载失败：' + e.message
+        listEl.appendChild(empty)
+      })
+  }
+
+  $('gbForm').addEventListener('submit', function (e) {
+    e.preventDefault()
+    var name = $('gbName').value.trim()
+    var content = $('gbText').value.trim()
+    if (!name) { say('请填写昵称', 'err'); return }
+    if (!content) { say('请填写留言内容', 'err'); return }
+    if (name.length > 20) { say('昵称不能超过 20 字', 'err'); return }
+    if (content.length > 500) { say('留言不能超过 500 字', 'err'); return }
+
+    var btn = $('gbSubmit')
+    btn.disabled = true
+    say('发布中…')
+    fetch('/api/messages', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, content: content, website: $('gbWebsite').value })
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {} }).then(function (d) {
+          if (!r.ok || d.error) throw new Error(d.error || '发布失败')
+          return d
+        })
+      })
+      .then(function () {
+        $('gbText').value = ''
+        $('gbWebsite').value = ''
+        say('发布成功 ✓', 'ok')
+        load()
+      })
+      .catch(function (err) { say('发布失败：' + err.message, 'err') })
+      .finally(function () { btn.disabled = false })
+  })
+
+  load()
+})();
+</script>
+<script src="./assets/theme.js"></script>
+</body>
+</html>

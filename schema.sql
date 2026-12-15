@@ -19,3 +19,17 @@ CREATE TABLE IF NOT EXISTS posts (
 
 -- 按栏目查文章时会用到这个索引
 CREATE INDEX IF NOT EXISTS idx_posts_cat ON posts(category, created_at DESC);
+
+-- 留言板：访客无需登录即可留言；ip / ua 仅用于限流，不对外显示
+CREATE TABLE IF NOT EXISTS messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT    NOT NULL,          -- 昵称
+  content    TEXT    NOT NULL,          -- 留言内容
+  ip         TEXT,                     -- 访客 IP（限流用）
+  ua         TEXT,                     -- 浏览器标识（限流用）
+  created_at INTEGER NOT NULL,         -- 留言时间戳（毫秒）
+  reply      TEXT    NOT NULL DEFAULT '', -- 站长回复，空表示未回复
+  replied_at INTEGER                   -- 回复时间戳（毫秒），未回复为空
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(created_at DESC);
