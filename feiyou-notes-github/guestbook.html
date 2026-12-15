@@ -43,6 +43,30 @@
     background:var(--sky-soft);border-radius:0 8px 8px 0}
   .gb-item .reply .label{font-size:12px;color:var(--accent);font-weight:600;margin-bottom:3px}
   .gb-item .reply .body{white-space:pre-wrap;word-break:break-word;color:var(--ink);font-size:15px}
+  /* 评论区 */
+  .gb-cmts{margin-top:14px;padding-top:13px;border-top:1px solid var(--line)}
+  .gb-cmts .toggle{background:none;border:none;color:var(--blue);font-size:13px;
+    cursor:pointer;font-family:inherit;padding:0}
+  .gb-cmts .toggle:hover{text-decoration:underline}
+  .gb-cmts .list{margin-top:10px;display:grid;gap:9px}
+  .gb-cmt{background:var(--sky-soft);border-radius:9px;padding:9px 12px}
+  .gb-cmt.owner{background:var(--sky);border-left:3px solid var(--accent)}
+  .gb-cmt .top{display:flex;align-items:center;gap:7px;font-size:13px;margin-bottom:3px}
+  .gb-cmt .top .n{color:var(--blue-deep);font-weight:600}
+  .gb-cmt .top .owner-tag{font-size:11px;color:var(--accent);border:1px solid var(--accent);
+    border-radius:999px;padding:0 7px}
+  .gb-cmt .top .t{color:var(--muted);font-size:11px;margin-left:auto}
+  .gb-cmt .c{white-space:pre-wrap;word-break:break-word;font-size:14px;color:var(--ink)}
+  .gb-cmt-form{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .gb-cmt-form input{flex:1 1 120px;min-width:100px;border:1px solid var(--line);border-radius:8px;
+    background:var(--surface);color:var(--ink);padding:8px 11px;font-size:14px;font-family:inherit}
+  .gb-cmt-form textarea{flex:1 1 100%;border:1px solid var(--line);border-radius:8px;
+    background:var(--surface);color:var(--ink);padding:8px 11px;font-size:14px;font-family:inherit;
+    min-height:62px;resize:vertical}
+  .gb-cmt-form button{background:var(--blue-fill);color:#fff;border:none;border-radius:8px;
+    padding:8px 16px;font-size:13px;font-family:inherit;font-weight:600;cursor:pointer;align-self:flex-start}
+  .gb-cmt-form button:disabled{opacity:.55;cursor:not-allowed}
+  .gb-cmt-msg{font-size:12px;color:var(--muted)}
   .gb-empty{color:var(--muted);text-align:center;padding:44px 0;border:1px dashed var(--line);border-radius:var(--radius)}
   /* 蜜罐：真人看不到 */
   .gb-hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
@@ -115,7 +139,15 @@
     return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate()) +
       ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
   }
-  // 全部用 textContent 写入，留言内容不会被当成 HTML 执行
+  // 记住上次用的昵称，评论时自动带上
+  var myName = ''
+  try { myName = localStorage.getItem('gb-name') || '' } catch (e) {}
+  function rememberName(n) {
+    myName = n
+    try { localStorage.setItem('gb-name', n) } catch (e) {}
+  }
+
+  // 全部用 textContent 写入，留言/评论内容不会被当成 HTML 执行
   function render(items) {
     $('gbCount').textContent = items.length ? '（' + items.length + '）' : ''
     if (!items.length) {
@@ -145,20 +177,109 @@
       text.className = 'text'
       text.textContent = m.content
       item.appendChild(head); item.appendChild(text)
-      if (m.reply) {
-        var box = document.createElement('div')
-        box.className = 'reply'
-        var label = document.createElement('div')
-        label.className = 'label'
-        label.textContent = '站长回复'
-        var body = document.createElement('div')
-        body.className = 'body'
-        body.textContent = m.reply
-        box.appendChild(label); box.appendChild(body)
-        item.appendChild(box)
-      }
+      item.appendChild(buildComments(m))
       listEl.appendChild(item)
     })
+  }
+
+  // 一条留言的评论区：评论列表 + 访客评论表单
+  function buildComments(m) {
+    var wrap = document.createElement('div')
+    wrap.className = 'gb-cmts'
+    var cmts = Array.isArray(m.comments) ? m.comments : []
+
+    var toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'toggle'
+    function label() { toggle.textContent = (cmts.length ? '💬 ' + cmts.length + ' 条评论' : '💬 评论') + '  ▾' }
+    label()
+    wrap.appendChild(toggle)
+
+    var body = document.createElement('div')
+    body.style.display = 'none'
+    toggle.onclick = function () {
+      var open = body.style.display === 'none'
+      body.style.display = open ? '' : 'none'
+      label()
+      toggle.textContent = toggle.textContent.replace(open ? '▾' : '▴', open ? '▴' : '▾')
+    }
+    // 有评论时默认展开，让对话直接可见
+    if (cmts.length) {
+      body.style.display = ''
+      toggle.textContent = toggle.textContent.replace('▾', '▴')
+    }
+
+    var list = document.createElement('div')
+    list.className = 'list'
+    cmts.forEach(function (cm) {
+      var box = document.createElement('div')
+      box.className = 'gb-cmt' + (cm.is_owner ? ' owner' : '')
+      var top = document.createElement('div')
+      top.className = 'top'
+      var n = document.createElement('span')
+      n.className = 'n'
+      n.textContent = cm.name
+      top.appendChild(n)
+      if (cm.is_owner) {
+        var tag = document.createElement('span')
+        tag.className = 'owner-tag'
+        tag.textContent = '站长'
+        top.appendChild(tag)
+      }
+      var t = document.createElement('span')
+      t.className = 't'
+      t.textContent = fmt(cm.created_at)
+      top.appendChild(t)
+      var c = document.createElement('div')
+      c.className = 'c'
+      c.textContent = cm.content
+      box.appendChild(top); box.appendChild(c)
+      list.appendChild(box)
+    })
+    body.appendChild(list)
+
+    var form = document.createElement('form')
+    form.className = 'gb-cmt-form'
+    var inp = document.createElement('input')
+    inp.placeholder = '你的昵称'
+    inp.maxLength = 20
+    inp.value = myName
+    var ta = document.createElement('textarea')
+    ta.placeholder = '写下你的评论…'
+    ta.maxLength = 500
+    var btn = document.createElement('button')
+    btn.type = 'submit'
+    btn.textContent = '发表评论'
+    var tip = document.createElement('span')
+    tip.className = 'gb-cmt-msg'
+    form.appendChild(inp); form.appendChild(ta); form.appendChild(btn); form.appendChild(tip)
+    form.addEventListener('submit', function (e) {
+      e.preventDefault()
+      var name = inp.value.trim()
+      var content = ta.value.trim()
+      if (!name) { tip.textContent = '请填昵称'; return }
+      if (!content) { tip.textContent = '请填评论内容'; return }
+      btn.disabled = true
+      tip.textContent = '发表中…'
+      fetch('/api/messages/' + m.id + '/comments', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, content: content, website: '' })
+      })
+        .then(function (r) { return r.json().catch(function () { return {} }).then(function (d) {
+          if (!r.ok || d.error) throw new Error(d.error || '发表失败')
+          return d
+        }) })
+        .then(function () {
+          rememberName(name)
+          tip.textContent = ''
+          load() // 重新拉取，评论区随列表一起刷新
+        })
+        .catch(function (err) { tip.textContent = err.message; btn.disabled = false })
+    })
+    body.appendChild(form)
+    wrap.appendChild(body)
+    return wrap
   }
   function load() {
     fetch('/api/public/messages', { credentials: 'same-origin' })

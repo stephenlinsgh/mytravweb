@@ -33,3 +33,17 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(created_at DESC);
+
+-- 评论区：每条留言下可有多条评论，访客直接评论，站长在后台回复
+CREATE TABLE IF NOT EXISTS comments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER NOT NULL,          -- 所属留言 id
+  name       TEXT    NOT NULL,          -- 评论者昵称
+  content    TEXT    NOT NULL,          -- 评论内容
+  is_owner   INTEGER NOT NULL DEFAULT 0, -- 1 = 站长回复
+  ip         TEXT,                     -- 限流用，不对外显示
+  ua         TEXT,                     -- 限流用，不对外显示
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_comments_msg ON comments(message_id, created_at);

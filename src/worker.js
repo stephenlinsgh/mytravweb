@@ -82,6 +82,11 @@ async function ensureSchema(db) {
   for (const col of ["ALTER TABLE messages ADD COLUMN reply TEXT NOT NULL DEFAULT ''", 'ALTER TABLE messages ADD COLUMN replied_at INTEGER']) {
     try { await db.exec(col) } catch {}
   }
+  // 2026-12-15：留言评论区。每条留言下可有多条评论，访客直接评论，站长在后台回复。
+  await db.exec('CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, ip TEXT, ua TEXT, created_at INTEGER NOT NULL)')
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_comments_msg ON comments(message_id, created_at)')
+  // 老数据迁移：以前站长回复存在 messages.reply，转成一条 is_owner=1 的评论，避免回复丢失。
+  await db.exec("INSERT INTO comments (message_id, name, content, is_owner, created_at) SELECT id, '站长', reply, 1, COALESCE(replied_at, created_at) FROM messages WHERE reply IS NOT NULL AND reply<>'' AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id=messages.id AND c.is_owner=1 AND c.content=messages.reply)")
   // 2026-10-22：这篇改过标题，把库里的旧值迁过来。
   // 只在标题还是旧文案时才改，用户手动改过的不覆盖；重复执行也安全。
   await db.exec("UPDATE posts SET title='如何区分波音、空客和商飞的客机' WHERE slug='note-plane-spotting' AND title='眼力大挑战：认出 A320、B737 和 C919'")
@@ -333,7 +338,7 @@ const ADMIN_PAGE = `<!doctype html>
 
     <div class="panel">
       <h2>留言板管理</h2>
-      <div class="hint">回复留言后前台会显示站长回复；删除不可恢复。前端按回复状态显示颜色：未回复红、已回复绿。</div>
+      <div class="hint">每条留言下可有多条评论：访客在前台追加，站长在此回复；可单独删除评论或整条留言。前端按是否有站长回复显示颜色：未回复红、已回复绿。</div>
       <div class="acts" style="margin:0 0 14px">
         <button class="btn mini" id="msgRefreshBtn"
                 style="background:#fff;color:var(--blue);border:1px solid var(--line)">刷新留言</button>
@@ -924,20 +929,30 @@ async function loadAdminMessages() {
     var msgs = d.messages
     if (!msgs.length) { $('msgAdminList').innerHTML = '<div class="empty">还没有留言</div>'; return }
     var html = msgs.map(function (m) {
-      var replied = !!m.reply
-      var badge = replied
+      var cmts = Array.isArray(m.comments) ? m.comments : []
+      var badge = m.reply
         ? '<span class="badge yes">已回复</span>'
         : '<span class="badge no">未回复</span>'
+      var cmtHtml = cmts.map(function (cm) {
+        return '<div class="text" style="padding-left:12px;border-left:3px solid ' +
+          (cm.is_owner ? 'var(--green)' : 'var(--line)') + ';font-size:13px">' +
+          '<strong style="color:var(--blue)">' + esc(cm.name) + '</strong>' +
+          (cm.is_owner ? ' <span style="color:var(--green);font-size:12px">站长</span>' : '') +
+          ' <span style="color:var(--muted);font-size:12px">' + fmtTime(cm.created_at) + '</span><br>' +
+          esc(cm.content) +
+          ' <button type="button" class="btn mini danger" data-act="delcmt" data-cmtid="' +
+          esc(cm.id) + '" style="padding:2px 8px;font-size:11px">删评论</button></div>'
+      }).join('')
       return '<div class="msg-item" data-id="' + esc(m.id) + '">' +
         '<div class="head"><span class="n">' + esc(m.name) + '</span>' +
         '<span class="t">' + fmtTime(m.created_at) + '</span>' + badge + '</div>' +
         '<div class="text">' + esc(m.content) + '</div>' +
-        (replied ? '<div class="text" style="color:var(--green)">↳ ' + esc(m.reply) + '</div>' : '') +
+        (cmtHtml ? '<div style="display:grid;gap:8px;margin:6px 0 10px">' + cmtHtml + '</div>' : '') +
         '<div class="reply-box">' +
-          '<textarea data-reply placeholder="写回复，留空并保存可撤销回复">' + esc(m.reply || '') + '</textarea>' +
+          '<textarea data-reply placeholder="以站长身份回复（追加到评论区）"></textarea>' +
           '<div class="acts">' +
-            '<button type="button" class="btn mini" data-act="reply">保存回复</button>' +
-            '<button type="button" class="btn mini danger" data-act="del">删除</button>' +
+            '<button type="button" class="btn mini" data-act="reply">发表回复</button>' +
+            '<button type="button" class="btn mini danger" data-act="del">删除留言</button>' +
           '</div>' +
         '</div>' +
       '</div>'
@@ -954,6 +969,16 @@ $('msgAdminList').onclick = async function (e) {
   var item = btn.closest('.msg-item')
   var id = item.getAttribute('data-id')
   var act = btn.getAttribute('data-act')
+  if (act === 'delcmt') {
+    var cid = btn.getAttribute('data-cmtid')
+    if (!confirm('删除这条评论？')) return
+    try {
+      var dc = await api('/api/admin/comments/' + cid, { method: 'DELETE' })
+      if (dc.error) throw new Error(dc.error)
+      msgAdminSay('评论已删除', 'ok'); loadAdminMessages()
+    } catch (err) { msgAdminSay('删除评论失败：' + err.message, 'err') }
+    return
+  }
   if (act === 'del') {
     if (!confirm('删除这条留言？删了就找不回来了。')) return
     try {
@@ -965,14 +990,15 @@ $('msgAdminList').onclick = async function (e) {
   }
   if (act === 'reply') {
     var reply = item.querySelector('[data-reply]').value.trim()
+    if (!reply) { msgAdminSay('回复内容不能为空', 'err'); return }
     btn.disabled = true
     try {
       var d2 = await api('/api/admin/messages/' + id + '/reply', {
         method: 'PUT', body: JSON.stringify({ reply: reply })
       })
       if (d2.error) throw new Error(d2.error)
-      msgAdminSay(reply ? '回复已保存' : '已撤销回复', 'ok'); loadAdminMessages()
-    } catch (err) { msgAdminSay('保存失败：' + err.message, 'err'); btn.disabled = false }
+      msgAdminSay('回复已发表', 'ok'); loadAdminMessages()
+    } catch (err) { msgAdminSay('发表失败：' + err.message, 'err'); btn.disabled = false }
   }
 }
 
@@ -1212,14 +1238,26 @@ app.post('/api/admin/import', requireAuth, async (c) => {
    这里存原文；限流靠 IP + 蜜罐字段，挡住最常见的灌水机器人。
    ========================================================================== */
 
-// 公开读取：只返回对外字段，ip / ua 绝不外泄
+// 公开读取：留言 + 各自的评论。只返回对外字段，ip / ua 绝不外泄
 app.get('/api/public/messages', async (c) => {
   c.header('Cache-Control', 'no-store')
   await ensureSchema(c.env.DB)
   const { results } = await c.env.DB.prepare(
     'SELECT id, name, content, created_at, reply, replied_at FROM messages ORDER BY created_at DESC, id DESC LIMIT 200'
   ).all()
-  return c.json({ messages: results })
+  // 一次查完所有评论，按 message_id 分组，避免 N+1 查询
+  const list = results.length
+    ? (await c.env.DB.prepare(
+        'SELECT id, message_id, name, content, is_owner, created_at FROM comments ORDER BY created_at ASC, id ASC LIMIT 2000'
+      ).all()).results
+    : []
+  const byMsg = {}
+  for (const cm of list) {
+    if (!byMsg[cm.message_id]) byMsg[cm.message_id] = []
+    byMsg[cm.message_id].push(cm)
+  }
+  const messages = results.map((m) => Object.assign({}, m, { comments: byMsg[m.id] || [] }))
+  return c.json({ messages })
 })
 
 // 公开提交：限流 + 蜜罐 + 长度校验
@@ -1258,25 +1296,105 @@ app.post('/api/messages', async (c) => {
   return c.json({ ok: true, id: now })
 })
 
-// 管理接口：登录后回复留言。回复内容留空即撤销回复
+/** 提交评论的公共逻辑：蜜罐 / 长度 / 限流 / 入库。is_owner=1 表示站长回复 */
+async function addComment(c, messageId, b, isOwner) {
+  await ensureSchema(c.env.DB)
+  // 留言必须存在
+  const msg = await c.env.DB.prepare('SELECT id FROM messages WHERE id=?').bind(messageId).first()
+  if (!msg) return { status: 404, data: { error: '留言不存在' } }
+
+  if (!isOwner && b.website && String(b.website).trim()) return { status: 200, data: { ok: true } } // 蜜罐静默通过
+
+  const name = String(b.name || (isOwner ? '站长' : '')).trim()
+  const content = String(b.content || '').trim()
+  if (!name || !content) return { status: 400, data: { error: '昵称和内容不能为空' } }
+  if (name.length > 20) return { status: 400, data: { error: '昵称不能超过 20 字' } }
+  if (content.length > 500) return { status: 400, data: { error: '评论不能超过 500 字' } }
+
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'local-dev'
+  const ua = String(c.req.header('user-agent') || '').slice(0, 200)
+  if (!isOwner && ip) {
+    // 评论独立限流（只查评论表）：访客刚留言就想追问是正常行为，不该被留言的时间挡住
+    const lastCmt = await c.env.DB.prepare('SELECT created_at FROM comments WHERE ip=? ORDER BY created_at DESC LIMIT 1').bind(ip).first()
+    if (lastCmt && Date.now() - lastCmt.created_at < 10000) {
+      return { status: 429, data: { error: '发得太快了，稍等几秒再试' } }
+    }
+  }
+
+  const now = Date.now()
+  const r = await c.env.DB.prepare(
+    'INSERT INTO comments (message_id, name, content, is_owner, ip, ua, created_at) VALUES (?,?,?,?,?,?,?)'
+  ).bind(messageId, name, content, isOwner ? 1 : 0, isOwner ? null : ip, isOwner ? null : ua, now).run()
+  // 同步留言的 latest reply 字段，兼容旧的红/绿状态判断
+  if (isOwner) {
+    await c.env.DB.prepare('UPDATE messages SET reply=?, replied_at=? WHERE id=?').bind(content, now, messageId).run()
+  }
+  return { status: 200, data: { ok: true, id: r.meta && r.meta.last_row_id, is_owner: !!isOwner } }
+}
+
+// 公开：访客在任意留言下追加评论，无需登录
+app.post('/api/messages/:id/comments', async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id)) return c.json({ error: '无效留言' }, 400)
+  const b = await c.req.json().catch(() => ({}))
+  const out = await addComment(c, id, b, false)
+  return c.json(out.data, out.status)
+})
+
+// 管理：站长回复（作为 is_owner=1 的评论追加，不再覆盖旧回复）
+app.post('/api/admin/messages/:id/comments', requireAuth, async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id)) return c.json({ error: '无效留言' }, 400)
+  const b = await c.req.json().catch(() => ({}))
+  const out = await addComment(c, id, b, true)
+  return c.json(out.data, out.status)
+})
+
+// 兼容旧接口：PUT reply 改为追加一条站长评论；留空则清空所有站长评论（撤销回复）
 app.put('/api/admin/messages/:id/reply', requireAuth, async (c) => {
+  await ensureSchema(c.env.DB)
   const id = Number(c.req.param('id'))
   if (!Number.isInteger(id)) return c.json({ error: '无效留言' }, 400)
   const b = await c.req.json().catch(() => ({}))
   const reply = String(b.reply || '').trim()
   if (reply.length > 1000) return c.json({ error: '回复不能超过 1000 字' }, 400)
-  const r = await c.env.DB.prepare('UPDATE messages SET reply=?, replied_at=? WHERE id=?')
-    .bind(reply, reply ? Date.now() : null, id).run()
-  if (!r.meta.changes) return c.json({ error: '留言不存在' }, 404)
-  return c.json({ ok: true, reply })
+  const msg = await c.env.DB.prepare('SELECT id FROM messages WHERE id=?').bind(id).first()
+  if (!msg) return c.json({ error: '留言不存在' }, 404)
+  if (reply) {
+    const out = await addComment(c, id, { name: '站长', content: reply }, true)
+    return c.json(out.data, out.status)
+  }
+  await c.env.DB.prepare('DELETE FROM comments WHERE message_id=? AND is_owner=1').bind(id).run()
+  // reply 列是 NOT NULL，清空要写空字符串而不是 null
+  await c.env.DB.prepare("UPDATE messages SET reply='', replied_at=NULL WHERE id=?").bind(id).run()
+  return c.json({ ok: true, reply: '' })
 })
 
-// 管理接口：登录后删除不当留言
+// 管理接口：删除单条评论（访客或站长）
+app.delete('/api/admin/comments/:id', requireAuth, async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id)) return c.json({ error: '无效评论' }, 400)
+  const old = await c.env.DB.prepare('SELECT message_id, is_owner FROM comments WHERE id=?').bind(id).first()
+  if (!old) return c.json({ error: '评论不存在' }, 404)
+  await c.env.DB.prepare('DELETE FROM comments WHERE id=?').bind(id).run()
+  // 若删掉的是站长评论，重算留言的 reply 字段，保持红/绿状态准确
+  if (old.is_owner === 1) {
+    const last = await c.env.DB.prepare(
+      'SELECT content, created_at FROM comments WHERE message_id=? AND is_owner=1 ORDER BY created_at DESC, id DESC LIMIT 1'
+    ).bind(old.message_id).first()
+    await c.env.DB.prepare('UPDATE messages SET reply=?, replied_at=? WHERE id=?')
+      .bind(last ? last.content : '', last ? last.created_at : null, old.message_id).run()
+  }
+  return c.json({ ok: true })
+})
+
+// 管理接口：登录后删除留言（连同其下所有评论一起删）
 app.delete('/api/admin/messages/:id', requireAuth, async (c) => {
   const id = Number(c.req.param('id'))
   if (!Number.isInteger(id)) return c.json({ error: '无效留言' }, 400)
   const r = await c.env.DB.prepare('DELETE FROM messages WHERE id=?').bind(id).run()
   if (!r.meta.changes) return c.json({ error: '留言不存在' }, 404)
+  await c.env.DB.prepare('DELETE FROM comments WHERE message_id=?').bind(id).run()
   return c.json({ ok: true })
 })
 
