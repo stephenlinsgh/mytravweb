@@ -186,6 +186,8 @@ const ADMIN_PAGE = `<!doctype html>
   .EasyMDEContainer .editor-toolbar i.separator{margin:0 6px}
   .EasyMDEContainer .editor-toolbar button.mde-video{font-size:0}
   .EasyMDEContainer .editor-toolbar button.mde-video::after{content:'视频';font-size:13px}
+  .EasyMDEContainer .editor-toolbar button.mde-attachment{font-size:0}
+  .EasyMDEContainer .editor-toolbar button.mde-attachment::after{content:'附件';font-size:13px}
   /* 顶部加载进度条 */
   .progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:9999;
        pointer-events:none;opacity:0;transition:opacity .25s}
@@ -277,7 +279,7 @@ const ADMIN_PAGE = `<!doctype html>
       <input type="hidden" id="cover">
       <label>正文 *</label>
       <textarea id="content" placeholder="支持 Markdown 语法：&#10;&#10;## 二级标题&#10;- 列表项&#10;**加粗**&#10;[链接](https://...)&#10;> 引用"></textarea>
-      <div class="hint" style="margin:8px 0 0">图片和视频可以直接拖进编辑区上传，也可以用工具栏的图片/视频按钮选文件。</div>
+      <div class="hint" style="margin:8px 0 0">图片、视频、附件（PDF / Word / Excel / 压缩包等）可以直接拖进编辑区上传，也可以用工具栏对应按钮选文件。单个附件不超过 50MB。</div>
       <div class="acts">
         <button class="btn" id="saveBtn">发布文章</button>
         <button class="btn ghost" id="saveDraftBtn" style="background:#fff;border-color:var(--line);color:var(--fg)">保存草稿</button>
@@ -365,6 +367,45 @@ function insertVideo(ed) {
   }
   inp.click()
 }
+// ---- 插入附件：PDF / Word / 压缩包等，上传后在光标处插入下载链接 ----
+function fmtSize(n) {
+  if (!n) return ''
+  if (n < 1024) return n + ' B'
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
+  return (n / 1024 / 1024).toFixed(1) + ' MB'
+}
+function attachLabel(d, fallback) {
+  var name = d.name || fallback || '附件'
+  var size = fmtSize(d.size)
+  return '[📎 ' + name + (size ? ' · ' + size : '') + '](' + d.url + ')'
+}
+function uploadAttachment(file) {
+  var fd = new FormData(); fd.append('file', file)
+  return fetch('/api/admin/upload-attachment', { method: 'POST', credentials: 'same-origin', body: fd })
+    .then(function (r) {
+      return r.json().catch(function () { return { error: '上传失败' } }).then(function (d) {
+        if (!r.ok || d.error) throw new Error(d.error || '上传失败')
+        d.name = d.name || file.name
+        d.size = d.size || file.size
+        return d
+      })
+    })
+}
+function insertAttachment(ed) {
+  var inp = document.createElement('input')
+  inp.type = 'file'
+  inp.accept = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.zip,.rar,.7z,.json,.xml,.epub,.mp3,.wav,.m4a'
+  inp.onchange = function (e) {
+    var f = e.target.files[0]
+    if (!f) return
+    uploadAttachment(f).then(function (d) {
+      insertAtCursor(ed, attachLabel(d, f.name))
+    }).catch(function (err) {
+      alert('附件上传失败：' + err.message)
+    })
+  }
+  inp.click()
+}
 
 // ---- 正文编辑器（EasyMDE，开源 Markdown 编辑器）----
 let mde = null
@@ -379,7 +420,7 @@ if (typeof EasyMDE !== 'undefined') {
     //   1. 它的图片按钮只会插入 ![](https://) 占位符，不走上传
     //   2. 它会自己绑一套 drop/paste，和下面的自定义拖拽重复上传
     // 图片/视频统一用自定义按钮 + 拖拽 + 粘贴。
-    toolbar: ['bold','italic','heading','|','unordered-list','ordered-list','|','link',{ name:'image', action:insertImage, className:'fa fa-image', title:'上传图片（也可以直接拖进正文）' },{ name:'video', action:insertVideo, className:'mde-video', title:'上传视频（也可以直接拖进正文）' },'table','code','quote','|','preview','side-by-side','|','guide']
+    toolbar: ['bold','italic','heading','|','unordered-list','ordered-list','|','link',{ name:'image', action:insertImage, className:'fa fa-image', title:'上传图片（也可以直接拖进正文）' },{ name:'video', action:insertVideo, className:'mde-video', title:'上传视频（也可以直接拖进正文）' },{ name:'attachment', action:insertAttachment, className:'mde-attachment', title:'添加附件：PDF / Word / Excel / 压缩包等（也可以直接拖进正文）' },'table','code','quote','|','preview','side-by-side','|','guide']
   })
 }
 function getBody() { return mde ? mde.value() : $('content').value }
@@ -390,12 +431,20 @@ function handleEditorFile(f) {
   var type = f.type || ''
   var isImage = type.indexOf('image/') === 0
   var isVideo = type.indexOf('video/') === 0
-  if (!isImage && !isVideo) { alert('只支持图片或视频文件'); return }
-  uploadFile(f).then(function (u) {
-    if (isVideo) insertAtCursor(mde, '![视频](' + u + ')')
-    else insertAtCursor(mde, '![' + (f.name || '图片') + '](' + u + ')')
+  if (isImage || isVideo) {
+    uploadFile(f).then(function (u) {
+      if (isVideo) insertAtCursor(mde, '![视频](' + u + ')')
+      else insertAtCursor(mde, '![' + (f.name || '图片') + '](' + u + ')')
+    }).catch(function (err) {
+      alert((isVideo ? '视频' : '图片') + '上传失败：' + err.message)
+    })
+    return
+  }
+  // 其它文件一律当附件上传，插入下载链接
+  uploadAttachment(f).then(function (d) {
+    insertAtCursor(mde, attachLabel(d, f.name))
   }).catch(function (err) {
-    alert((isVideo ? '视频' : '图片') + '上传失败：' + err.message)
+    alert('附件上传失败：' + err.message)
   })
 }
 
@@ -1118,6 +1167,13 @@ app.get('/post/:slug', async (c) => {
   .post .back{display:inline-block;margin-top:46px;color:var(--blue);text-decoration:none}
   .post .body .vid{position:relative;width:100%;aspect-ratio:16/9;margin:22px 0;background:#000}
   .post .body .vid iframe,.post .body .vid video{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:var(--radius)}
+  /* 附件下载卡片 */
+  .post .body a.attach{display:inline-flex;align-items:center;gap:9px;background:var(--sky-soft);
+       border:1px solid var(--line);border-radius:10px;padding:11px 17px;margin:14px 0;
+       color:var(--blue);text-decoration:none;font-size:15px;font-weight:500;
+       transition:border-color .15s,transform .15s}
+  .post .body a.attach::before{content:'📎';font-size:16px}
+  .post .body a.attach:hover{border-color:var(--blue);text-decoration:none;transform:translateY(-1px)}
   @media(max-width:700px){.post h1{font-size:25px}.post .body{font-size:16px}}
 </style>
 </head>
@@ -1211,6 +1267,54 @@ app.post('/api/admin/upload', requireAuth, async (c) => {
   return c.json({ ok: true, url: '/img/' + key })
 })
 
+/**
+ * 附件上传：PDF / Word / Excel / PPT / 文本 / 压缩包 / 音频等。
+ * 按扩展名白名单（浏览器给的 MIME 不一定准），key 只含 ASCII，
+ * 原始文件名放进 customMetadata，下载时用它做 Content-Disposition。
+ * 返回的 URL 带 ?dl=1，读者点开即下载原文件。
+ */
+const ATTACH_TYPES = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  zip: 'application/zip',
+  rar: 'application/x-rar-compressed',
+  '7z': 'application/x-7z-compressed',
+  json: 'application/json',
+  xml: 'application/xml',
+  epub: 'application/epub+zip',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4'
+}
+const ATTACH_MAX = 50 * 1024 * 1024
+
+app.post('/api/admin/upload-attachment', requireAuth, async (c) => {
+  if (!c.env.MEDIA) return c.json({ error: '存储未配置（缺 R2 绑定）' }, 500)
+  let form
+  try { form = await c.req.parseBody() } catch { return c.json({ error: '表单解析失败' }, 400) }
+  const file = form.file
+  if (!(file instanceof File)) return c.json({ error: '没有收到文件' }, 400)
+  const name = String(file.name || 'attachment')
+  const ext = (name.split('.').pop() || '').toLowerCase()
+  const contentType = ATTACH_TYPES[ext]
+  if (!contentType) return c.json({ error: '不支持的文件类型：.' + ext + '（支持 PDF / Word / Excel / PPT / 文本 / 压缩包 / 音频等）' }, 400)
+  if (file.size > ATTACH_MAX) return c.json({ error: '附件太大（上限 50MB）' }, 400)
+  const key = 'files/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext
+  await c.env.MEDIA.put(key, file.stream(), {
+    httpMetadata: { contentType },
+    customMetadata: { originalName: name.slice(0, 200) }
+  })
+  return c.json({ ok: true, url: '/img/' + key + '?dl=1', name, size: file.size })
+})
+
 app.get('/img/*', async (c) => {
   if (!c.env.MEDIA) return c.text('存储未配置', 500)
   let key
@@ -1226,9 +1330,13 @@ app.get('/img/*', async (c) => {
   if (!headers.has('cache-control')) headers.set('cache-control', 'public, max-age=31536000, immutable')
   headers.set('etag', head.httpEtag)
   headers.set('accept-ranges', 'bytes')
-  // ?dl=1 时按附件下载（大尺寸原图用），普通 <img>/<video> 请求不受影响
+  // ?dl=1 时按附件下载（附件、历史卫星图原图用），普通 <img>/<video> 请求不受影响。
+  // 有 originalName 时用它，做了 ASCII 兜底 + RFC 5987 编码，中文文件名也能正确保存。
   if (c.req.query('dl')) {
-    headers.set('content-disposition', 'attachment; filename="' + key.split('/').pop() + '"')
+    var orig = (head.customMetadata && head.customMetadata.originalName) || key.split('/').pop()
+    var ascii = String(orig).replace(/[\x00-\x1f\x7f"\\]/g, '_')
+    headers.set('content-disposition',
+      'attachment; filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(orig))
   }
 
   const size = head.size
