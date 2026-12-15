@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(created_at DESC);
 
+-- 模块顺序：导航栏的显示顺序，后台可调整
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 -- 评论区：每条留言下可有多条评论，访客直接评论，站长在后台回复
 CREATE TABLE IF NOT EXISTS comments (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,

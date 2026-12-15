@@ -82,6 +82,9 @@ async function ensureSchema(db) {
   for (const col of ["ALTER TABLE messages ADD COLUMN reply TEXT NOT NULL DEFAULT ''", 'ALTER TABLE messages ADD COLUMN replied_at INTEGER']) {
     try { await db.exec(col) } catch {}
   }
+  // 2026-12-15：模块顺序。导航顺序存在 settings 表里，默认「旅行/运动/笔记/参观/关于/留言板」，
+  // 后台可调；老库建表即可，没有记录时用默认值。
+  await db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
   // 2026-12-15：留言评论区。每条留言下可有多条评论，访客直接评论，站长在后台回复。
   await db.exec('CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, ip TEXT, ua TEXT, created_at INTEGER NOT NULL)')
   await db.exec('CREATE INDEX IF NOT EXISTS idx_comments_msg ON comments(message_id, created_at)')
@@ -104,6 +107,18 @@ const CATEGORIES = {
   sports: '运动',
   visit: '参观'
 }
+
+/** 导航模块清单：id 对应各页面的 data-module，label 是显示名 */
+const NAV_MODULES = [
+  { id: 'travel',    label: '旅行',   href: '/', key: 'index' },
+  { id: 'guestbook', label: '留言板', href: '/guestbook', key: 'guestbook' },
+  { id: 'sports',    label: '运动',   href: '/sports', key: 'sports' },
+  { id: 'notes',     label: '笔记',   href: '/notes', key: 'notes' },
+  { id: 'visit',     label: '参观',   href: '/visit', key: 'visit' },
+  { id: 'about',     label: '关于',   href: '/about', key: 'about' }
+]
+// 默认顺序：留言板挪到最后（用户 2026-12-15 要求）
+const NAV_DEFAULT = NAV_MODULES.map((m) => m.id).filter((id) => id !== 'guestbook').concat(['guestbook'])
 
 const slugify = (s) =>
   String(s)
@@ -240,6 +255,18 @@ const ADMIN_PAGE = `<!doctype html>
   .msg-item .reply-box{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
   .msg-item .reply-box textarea{flex:1 1 320px;min-height:70px;resize:vertical;font-size:14px}
   .msg-item .reply-box .acts{display:flex;flex-direction:column;gap:6px;margin:0}
+  /* 模块顺序 */
+  .nav-order-list{display:grid;gap:8px;max-width:440px}
+  .nav-order-row{display:flex;align-items:center;gap:10px;background:#fbfdff;
+       border:1px solid var(--line);border-radius:9px;padding:10px 13px}
+  .nav-order-row .h{font-size:13px;color:var(--muted);width:20px}
+  .nav-order-row .name{flex:1;font-weight:500}
+  .nav-order-row .path{font-size:12px;color:var(--muted)}
+  .nav-order-row .mv{display:flex;flex-direction:column;gap:3px}
+  .nav-order-row .mv button{background:#fff;border:1px solid var(--line);border-radius:5px;
+       width:28px;height:23px;line-height:1;cursor:pointer;color:var(--blue);font-size:13px;font-family:inherit}
+  .nav-order-row .mv button:hover:not(:disabled){border-color:var(--blue);background:var(--sky)}
+  .nav-order-row .mv button:disabled{opacity:.35;cursor:not-allowed}
 </style>
 </head>
 <body>
@@ -345,6 +372,19 @@ const ADMIN_PAGE = `<!doctype html>
         <span class="msg" id="msgAdminMsg"></span>
       </div>
       <div id="msgAdminList"><div class="empty">加载中…</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>模块顺序</h2>
+      <div class="hint">调整导航栏里各模块的先后，保存后刷新网站即可看到。默认顺序为旅行、运动、笔记、参观、关于、留言板。</div>
+      <div class="acts" style="margin:0 0 14px">
+        <button class="btn mini" id="navOrderSave"
+                style="background:var(--blue);color:#fff">保存顺序</button>
+        <button class="btn mini" id="navOrderReset"
+                style="background:#fff;color:var(--blue);border:1px solid var(--line)">恢复默认</button>
+        <span class="msg" id="navOrderMsg"></span>
+      </div>
+      <div class="nav-order-list" id="navOrderList"><div class="empty">加载中…</div></div>
     </div>
   </div>
 </main>
@@ -589,7 +629,7 @@ $('loginBtn').onclick = async () => {
       headers:{ 'Content-Type':'application/json' },
       body: JSON.stringify({ password: pw })
     })
-    if (r.ok) { $('pw').value=''; showApp(); load(); loadAdminMessages() }
+    if (r.ok) { $('pw').value=''; showApp(); load(); loadAdminMessages(); loadNavOrder() }
     else { $('loginMsg').textContent = '密码不对，再试一次'; $('loginMsg').className='msg err' }
   } catch (e) {
     $('loginMsg').textContent = '网络出错：' + e.message; $('loginMsg').className='msg err'
@@ -1002,11 +1042,77 @@ $('msgAdminList').onclick = async function (e) {
   }
 }
 
+// ---- 模块顺序 ----
+var NAV_ORDER = []
+var NAV_MODULES = []
+function navOrderSay(text, cls) {
+  $('navOrderMsg').textContent = text || ''
+  $('navOrderMsg').className = 'msg' + (cls ? ' ' + cls : '')
+}
+function renderNavOrder() {
+  var box = $('navOrderList')
+  box.textContent = ''
+  NAV_ORDER.forEach(function (id, i) {
+    var meta = NAV_MODULES.find(function (m) { return m.id === id }) || { label: id, href: '' }
+    var row = document.createElement('div')
+    row.className = 'nav-order-row'
+    var h = document.createElement('span'); h.className = 'h'; h.textContent = String(i + 1)
+    var name = document.createElement('span'); name.className = 'name'; name.textContent = meta.label
+    var path = document.createElement('span'); path.className = 'path'; path.textContent = meta.href
+    var mv = document.createElement('span'); mv.className = 'mv'
+    var up = document.createElement('button'); up.type = 'button'; up.textContent = '↑'; up.title = '上移'
+    var down = document.createElement('button'); down.type = 'button'; down.textContent = '↓'; down.title = '下移'
+    up.disabled = i === 0
+    down.disabled = i === NAV_ORDER.length - 1
+    up.onclick = function () { swapNav(i, i - 1) }
+    down.onclick = function () { swapNav(i, i + 1) }
+    mv.appendChild(up); mv.appendChild(down)
+    row.appendChild(h); row.appendChild(name); row.appendChild(path); row.appendChild(mv)
+    box.appendChild(row)
+  })
+}
+function swapNav(a, b) {
+  var t = NAV_ORDER[a]; NAV_ORDER[a] = NAV_ORDER[b]; NAV_ORDER[b] = t
+  navOrderSay('顺序已改动，记得点「保存顺序」')
+  renderNavOrder()
+}
+async function loadNavOrder() {
+  try {
+    var d = await api('/api/admin/nav-order')
+    if (d.error) throw new Error(d.error)
+    NAV_ORDER = d.order || []
+    NAV_MODULES = d.modules || []
+    renderNavOrder()
+  } catch (e) {
+    $('navOrderList').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'
+  }
+}
+$('navOrderSave').onclick = async function () {
+  var btn = this
+  btn.disabled = true
+  navOrderSay('保存中…')
+  try {
+    var d = await api('/api/admin/nav-order', { method: 'PUT', body: JSON.stringify({ order: NAV_ORDER }) })
+    if (d.error) throw new Error(d.error)
+    navOrderSay('已保存，刷新网站即可看到新顺序', 'ok')
+  } catch (e) { navOrderSay('保存失败：' + e.message, 'err') }
+  btn.disabled = false
+}
+$('navOrderReset').onclick = function () {
+  // 默认顺序由后台接口给出：六个模块按清单顺序，留言板在最后
+  var ids = (NAV_MODULES || []).map(function (m) { return m.id })
+  var gb = 'guestbook'
+  ids = ids.filter(function (id) { return id !== gb }).concat(ids.indexOf(gb) >= 0 ? [gb] : [])
+  NAV_ORDER = ids
+  navOrderSay('已恢复默认顺序，记得点「保存顺序」')
+  renderNavOrder()
+}
+
 // 进页面先试探登录状态。
 // showApp() 只负责显示界面，拉列表是另一件事 —— 这里必须显式 load()，
 // 否则刷新后台会停在「加载中…」。
 api('/api/me')
-  .then(() => { showApp(); load(); loadAdminMessages() })
+  .then(() => { showApp(); load(); loadAdminMessages(); loadNavOrder() })
   .catch(showLogin)
 </script>
 </body>
@@ -1229,6 +1335,52 @@ app.post('/api/admin/import', requireAuth, async (c) => {
     }
   }
   return c.json({ ok: true, inserted, skipped, total: importedPosts.length, items })
+})
+
+/* ==========================================================================
+   五·A、模块顺序
+   --------------------------------------------------------------------------
+   导航顺序存在 settings 表里。前台所有页面加载后读取顺序并重排导航，
+   后台提供上移/下移界面。没有配置时用 NAV_DEFAULT。
+   ========================================================================== */
+
+async function getNavOrder(db) {
+  await ensureSchema(db)
+  const row = await db.prepare("SELECT value FROM settings WHERE key='nav_order'").first()
+  let order
+  try { order = row ? JSON.parse(row.value) : null } catch { order = null }
+  if (!Array.isArray(order)) return NAV_DEFAULT
+  const valid = NAV_MODULES.map((m) => m.id)
+  const clean = order.filter((id, i) => valid.indexOf(id) >= 0 && order.indexOf(id) === i)
+  // 配置里漏掉的模块补到末尾，保证六个模块一个不少
+  return clean.concat(valid.filter((id) => clean.indexOf(id) < 0))
+}
+
+// 公开读取：前台重排导航用
+app.get('/api/public/nav-order', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  const order = await getNavOrder(c.env.DB)
+  return c.json({ order, modules: NAV_MODULES.map((m) => ({ id: m.id, label: m.label, href: m.href, key: m.key })) })
+})
+
+// 后台读取（含完整模块清单，供排序界面渲染）
+app.get('/api/admin/nav-order', requireAuth, async (c) => {
+  const order = await getNavOrder(c.env.DB)
+  return c.json({ order, modules: NAV_MODULES.map((m) => ({ id: m.id, label: m.label, href: m.href, key: m.key })) })
+})
+
+// 后台保存：只接受六个已知 id 的一个排列
+app.put('/api/admin/nav-order', requireAuth, async (c) => {
+  await ensureSchema(c.env.DB)
+  const b = await c.req.json().catch(() => ({}))
+  const order = Array.isArray(b.order) ? b.order : []
+  const valid = NAV_MODULES.map((m) => m.id)
+  if (order.length !== valid.length || order.some((id) => valid.indexOf(id) < 0) || new Set(order).size !== valid.length) {
+    return c.json({ error: '顺序无效：必须包含全部六个模块且不重复' }, 400)
+  }
+  await c.env.DB.prepare("INSERT INTO settings (key,value) VALUES ('nav_order',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(JSON.stringify(order)).run()
+  return c.json({ ok: true, order })
 })
 
 /* ==========================================================================
