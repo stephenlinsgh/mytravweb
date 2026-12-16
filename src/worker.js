@@ -90,6 +90,10 @@ async function ensureSchema(db) {
   await db.exec('CREATE INDEX IF NOT EXISTS idx_comments_msg ON comments(message_id, created_at)')
   // 老数据迁移：以前站长回复存在 messages.reply，转成一条 is_owner=1 的评论，避免回复丢失。
   await db.exec("INSERT INTO comments (message_id, name, content, is_owner, created_at) SELECT id, '站长', reply, 1, COALESCE(replied_at, created_at) FROM messages WHERE reply IS NOT NULL AND reply<>'' AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id=messages.id AND c.is_owner=1 AND c.content=messages.reply)")
+  // 2026-12-16：文章评论区。每篇文章（按 slug）下可有多条评论，任意访客都能回复任意楼层。
+  // parent_id 指向被回复的评论；reply_to 存被回复者昵称，用于显示「回复 @某人」。
+  await db.exec('CREATE TABLE IF NOT EXISTS post_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, reply_to TEXT NOT NULL DEFAULT \'\', name TEXT NOT NULL, content TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, ip TEXT, ua TEXT, created_at INTEGER NOT NULL)')
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_post_comments_slug ON post_comments(slug, created_at, id)')
   // 2026-10-22：这篇改过标题，把库里的旧值迁过来。
   // 只在标题还是旧文案时才改，用户手动改过的不覆盖；重复执行也安全。
   await db.exec("UPDATE posts SET title='如何区分波音、空客和商飞的客机' WHERE slug='note-plane-spotting' AND title='眼力大挑战：认出 A320、B737 和 C919'")
@@ -386,6 +390,17 @@ const ADMIN_PAGE = `<!doctype html>
       </div>
       <div class="nav-order-list" id="navOrderList"><div class="empty">加载中…</div></div>
     </div>
+
+    <div class="panel">
+      <h2>文章评论管理</h2>
+      <div class="hint">全站文章下的评论与回复。删除不可恢复；删除某条后，它的回复会挂到上一层。</div>
+      <div class="acts" style="margin:0 0 14px">
+        <button class="btn mini" id="pcAdminRefresh"
+                style="background:#fff;color:var(--blue);border:1px solid var(--line);margin-top:6px">刷新评论</button>
+        <span class="msg" id="pcAdminMsg"></span>
+      </div>
+      <div id="pcAdminList"><div class="empty">加载中…</div></div>
+    </div>
   </div>
 </main>
 
@@ -629,7 +644,7 @@ $('loginBtn').onclick = async () => {
       headers:{ 'Content-Type':'application/json' },
       body: JSON.stringify({ password: pw })
     })
-    if (r.ok) { $('pw').value=''; showApp(); load(); loadAdminMessages(); loadNavOrder() }
+    if (r.ok) { $('pw').value=''; showApp(); load(); loadAdminMessages(); loadNavOrder(); loadPostComments() }
     else { $('loginMsg').textContent = '密码不对，再试一次'; $('loginMsg').className='msg err' }
   } catch (e) {
     $('loginMsg').textContent = '网络出错：' + e.message; $('loginMsg').className='msg err'
@@ -1042,6 +1057,50 @@ $('msgAdminList').onclick = async function (e) {
   }
 }
 
+// ---- 文章评论管理 ----
+function pcAdminSay(text, cls) {
+  $('pcAdminMsg').textContent = text || ''
+  $('pcAdminMsg').className = 'msg' + (cls ? ' ' + cls : '')
+}
+async function loadPostComments() {
+  try {
+    var d = await api('/api/admin/post-comments')
+    if (!Array.isArray(d.comments)) throw new Error(d.error || '读取失败')
+    var box = $('pcAdminList')
+    if (!d.comments.length) { box.innerHTML = '<div class="empty">还没有文章评论</div>'; return }
+    box.textContent = ''
+    d.comments.forEach(function (m) {
+      var item = document.createElement('div')
+      item.className = 'msg-item'
+      var head = document.createElement('div'); head.className = 'head'
+      var n = document.createElement('span'); n.className = 'n'; n.textContent = m.name
+      var badge = document.createElement('span'); badge.className = 'badge ' + (m.is_owner ? 'yes' : 'no')
+      badge.textContent = m.is_owner ? '站长' : (m.parent_id ? '回复' : '评论')
+      var art = document.createElement('span'); art.className = 't'; art.textContent = m.post_title || m.slug
+      var t = document.createElement('span'); t.className = 't'; t.textContent = fmtTime(m.created_at)
+      head.appendChild(n); head.appendChild(badge); head.appendChild(art); head.appendChild(t)
+      var text = document.createElement('div'); text.className = 'text'; text.textContent = m.content
+      var del = document.createElement('button'); del.type = 'button'; del.className = 'btn mini'
+      del.style.cssText = 'background:#fff;color:var(--red);border:1px solid var(--line)'
+      del.textContent = '删除'
+      del.onclick = async function () {
+        if (!confirm('确定删除这条评论？')) return
+        del.disabled = true
+        try {
+          var res = await api('/api/admin/post-comments/' + m.id, { method: 'DELETE' })
+          if (res.error) throw new Error(res.error)
+          pcAdminSay('已删除', 'ok'); loadPostComments()
+        } catch (e) { pcAdminSay('删除失败：' + e.message, 'err'); del.disabled = false }
+      }
+      item.appendChild(head); item.appendChild(text); item.appendChild(del)
+      box.appendChild(item)
+    })
+  } catch (e) {
+    $('pcAdminList').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'
+  }
+}
+$('pcAdminRefresh').onclick = function () { pcAdminSay(''); loadPostComments() }
+
 // ---- 模块顺序 ----
 var NAV_ORDER = []
 var NAV_MODULES = []
@@ -1112,7 +1171,7 @@ $('navOrderReset').onclick = function () {
 // showApp() 只负责显示界面，拉列表是另一件事 —— 这里必须显式 load()，
 // 否则刷新后台会停在「加载中…」。
 api('/api/me')
-  .then(() => { showApp(); load(); loadAdminMessages(); loadNavOrder() })
+  .then(() => { showApp(); load(); loadAdminMessages(); loadNavOrder(); loadPostComments() })
   .catch(showLogin)
 </script>
 </body>
@@ -1281,9 +1340,11 @@ app.put('/api/posts/:id', requireAuth, async (c) => {
 
 app.delete('/api/posts/:id', requireAuth, async (c) => {
   const id = Number(c.req.param('id'))
-  // 删文章前先记下它引用了哪些图片
-  const old = await c.env.DB.prepare('SELECT cover, content FROM posts WHERE id=?').bind(id).first()
+  // 删文章前先记下它引用了哪些图片和 slug
+  const old = await c.env.DB.prepare('SELECT cover, content, slug FROM posts WHERE id=?').bind(id).first()
   await c.env.DB.prepare('DELETE FROM posts WHERE id=?').bind(id).run()
+  // 文章没了，它的评论也一起清理
+  if (old && old.slug) await c.env.DB.prepare('DELETE FROM post_comments WHERE slug=?').bind(old.slug).run()
 
   // 文章没了，它独占的图片也一起删掉（还被别处引用则保留）
   if (old) {
@@ -1551,6 +1612,100 @@ app.delete('/api/admin/messages/:id', requireAuth, async (c) => {
 })
 
 /* ==========================================================================
+   五·C、文章评论区
+   --------------------------------------------------------------------------
+   每篇文章按 slug 挂评论，任意访客可评论、可回复任意楼层（parent_id）。
+   前台用 textContent 渲染，这里存原文；ip / ua 只用于限流，不对外返回。
+   ========================================================================== */
+
+// 公开读取：某篇文章的全部评论（按时间正序），只返回对外字段
+app.get('/api/public/post-comments/:slug', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  await ensureSchema(c.env.DB)
+  const slug = String(c.req.param('slug') || '').slice(0, 200)
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, slug, parent_id, reply_to, name, content, is_owner, created_at FROM post_comments WHERE slug=? ORDER BY created_at ASC, id ASC LIMIT 1000'
+  ).bind(slug).all()
+  return c.json({ comments: results })
+})
+
+/** 提交文章评论的公共逻辑：蜜罐 / 长度 / 限流 / 入库 */
+async function addPostComment(c, b, isOwner) {
+  await ensureSchema(c.env.DB)
+  const slug = String(b.slug || '').trim().slice(0, 200)
+  // 站长回复也要有文章归属，防止孤立数据
+  if (!slug) return { status: 400, data: { error: '缺少文章标识' } }
+  const post = await c.env.DB.prepare('SELECT slug FROM posts WHERE slug=?').bind(slug).first()
+  if (!post) return { status: 404, data: { error: '文章不存在' } }
+
+  if (!isOwner && b.website && String(b.website).trim()) return { status: 200, data: { ok: true } } // 蜜罐静默通过
+
+  const name = String(b.name || (isOwner ? '站长' : '')).trim()
+  const content = String(b.content || '').trim()
+  let parentId = Number(b.parent_id || 0)
+  if (!Number.isInteger(parentId) || parentId < 0) parentId = 0
+  // 被回复的那条必须存在且属于同一篇文章，否则打平为顶层评论
+  let replyTo = ''
+  if (parentId) {
+    const parent = await c.env.DB.prepare('SELECT name, slug FROM post_comments WHERE id=?').bind(parentId).first()
+    if (!parent || parent.slug !== slug) { parentId = 0 }
+    else { replyTo = String(parent.name || '').slice(0, 20) }
+  }
+  if (!name || !content) return { status: 400, data: { error: '昵称和内容不能为空' } }
+  if (name.length > 20) return { status: 400, data: { error: '昵称不能超过 20 字' } }
+  if (content.length > 500) return { status: 400, data: { error: '评论不能超过 500 字' } }
+
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'local-dev'
+  const ua = String(c.req.header('user-agent') || '').slice(0, 200)
+  if (!isOwner && ip) {
+    const last = await c.env.DB.prepare('SELECT created_at FROM post_comments WHERE ip=? ORDER BY created_at DESC LIMIT 1').bind(ip).first()
+    if (last && Date.now() - last.created_at < 10000) {
+      return { status: 429, data: { error: '发得太快了，稍等几秒再试' } }
+    }
+  }
+
+  const now = Date.now()
+  const r = await c.env.DB.prepare(
+    'INSERT INTO post_comments (slug, parent_id, reply_to, name, content, is_owner, ip, ua, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
+  ).bind(slug, parentId, replyTo, name, content, isOwner ? 1 : 0, isOwner ? null : ip, isOwner ? null : ua, now).run()
+  return { status: 200, data: { ok: true, id: r.meta && r.meta.last_row_id, parent_id: parentId } }
+}
+
+// 公开：访客评论 / 回复任意楼层，无需登录
+app.post('/api/post-comments', async (c) => {
+  const b = await c.req.json().catch(() => ({}))
+  const out = await addPostComment(c, b, false)
+  return c.json(out.data, out.status)
+})
+
+// 管理：站长回复（作为 is_owner=1 的评论追加）
+app.post('/api/admin/post-comments', requireAuth, async (c) => {
+  const b = await c.req.json().catch(() => ({}))
+  const out = await addPostComment(c, b, true)
+  return c.json(out.data, out.status)
+})
+
+// 管理接口：删除一条文章评论；其下回复的 parent_id 上移一层，避免断链
+app.delete('/api/admin/post-comments/:id', requireAuth, async (c) => {
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id)) return c.json({ error: '无效评论' }, 400)
+  const old = await c.env.DB.prepare('SELECT id, parent_id FROM post_comments WHERE id=?').bind(id).first()
+  if (!old) return c.json({ error: '评论不存在' }, 404)
+  await c.env.DB.prepare('UPDATE post_comments SET parent_id=? WHERE parent_id=?').bind(old.parent_id, id).run()
+  await c.env.DB.prepare('DELETE FROM post_comments WHERE id=?').bind(id).run()
+  return c.json({ ok: true })
+})
+
+// 管理接口：读取全站文章评论（供后台统一管理）
+app.get('/api/admin/post-comments', requireAuth, async (c) => {
+  await ensureSchema(c.env.DB)
+  const { results } = await c.env.DB.prepare(
+    'SELECT pc.id, pc.slug, pc.parent_id, pc.reply_to, pc.name, pc.content, pc.is_owner, pc.created_at, p.title AS post_title FROM post_comments pc LEFT JOIN posts p ON p.slug=pc.slug ORDER BY pc.created_at DESC, pc.id DESC LIMIT 1000'
+  ).all()
+  return c.json({ comments: results })
+})
+
+/* ==========================================================================
    六、路由：文章详情页 /post/:slug
    --------------------------------------------------------------------------
    前台文章页由 Worker 现拼 HTML，标题和正文都做了转义，
@@ -1615,7 +1770,51 @@ app.get('/post/:slug', async (c) => {
        transition:border-color .15s,transform .15s}
   .post .body a.attach::before{content:'📎';font-size:16px}
   .post .body a.attach:hover{border-color:var(--blue);text-decoration:none;transform:translateY(-1px)}
-  @media(max-width:700px){.post h1{font-size:25px}.post .body{font-size:16px}}
+  /* 评论区 */
+  .cmt{margin-top:56px;padding-top:30px;border-top:2px solid var(--line)}
+  .cmt h2{font-size:21px;color:var(--blue-deep);margin-bottom:4px}
+  .cmt .tip{color:var(--muted);font-size:13px;margin-bottom:20px}
+  .cmt-form{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:26px}
+  .cmt-form label{display:block;font-size:13px;color:var(--muted);margin:0 0 6px}
+  .cmt-form input,.cmt-form textarea{width:100%;border:1px solid var(--line);border-radius:9px;
+       background:var(--surface);color:var(--ink);padding:10px 13px;font-size:15px;font-family:inherit;line-height:1.6}
+  .cmt-form input:focus,.cmt-form textarea:focus{outline:2px solid var(--sky);border-color:var(--blue)}
+  .cmt-form textarea{min-height:88px;resize:vertical;margin-top:12px}
+  .cmt-form .row{display:flex;align-items:center;gap:14px;margin-top:14px;flex-wrap:wrap}
+  .cmt-form button{background:var(--blue-fill);color:#fff;border:none;border-radius:9px;
+       padding:9px 20px;font-size:14px;font-family:inherit;font-weight:600;cursor:pointer}
+  .cmt-form button:hover{background:var(--blue-fill-hover)}
+  .cmt-form button:disabled{opacity:.55;cursor:not-allowed}
+  .cmt-msg{font-size:13px;color:var(--muted)}
+  .cmt-msg.ok{color:var(--accent)}
+  .cmt-msg.err{color:#c0392b}
+  .cmt-hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+  .cmt-list{display:grid;gap:14px}
+  .cmt-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .cmt-item.owner{background:var(--sky-soft);border-left:3px solid var(--accent)}
+  .cmt-item .head{display:flex;align-items:center;gap:9px;margin-bottom:8px}
+  .cmt-avatar{width:30px;height:30px;flex:0 0 auto;border-radius:50%;background:var(--sky);
+       color:var(--blue);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
+  .cmt-item .n{font-weight:600;color:var(--blue-deep);font-size:14px}
+  .cmt-item .owner-tag{font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:999px;padding:0 7px}
+  .cmt-item .t{color:var(--muted);font-size:12px;margin-left:auto}
+  .cmt-item .c{white-space:pre-wrap;word-break:break-word;color:var(--ink);font-size:15px;line-height:1.7}
+  .cmt-item .reply-to{color:var(--blue);font-size:13px;margin-bottom:5px}
+  .cmt-item .act{background:none;border:none;color:var(--blue);font-size:13px;
+       cursor:pointer;font-family:inherit;padding:0;margin-top:9px}
+  .cmt-item .act:hover{text-decoration:underline}
+  .cmt-children{margin:13px 0 0 22px;padding-left:16px;border-left:2px solid var(--line);display:grid;gap:10px}
+  .cmt-children .cmt-item{padding:12px 14px}
+  .cmt-reply-form{margin-top:11px;display:none}
+  .cmt-reply-form.on{display:block}
+  .cmt-reply-form input,.cmt-reply-form textarea{width:100%;border:1px solid var(--line);border-radius:8px;
+       background:var(--surface);color:var(--ink);padding:8px 11px;font-size:14px;font-family:inherit;margin-bottom:8px}
+  .cmt-reply-form textarea{min-height:62px;resize:vertical}
+  .cmt-reply-form button{background:var(--blue-fill);color:#fff;border:none;border-radius:8px;
+       padding:7px 15px;font-size:13px;font-family:inherit;font-weight:600;cursor:pointer}
+  .cmt-reply-form button:disabled{opacity:.55;cursor:not-allowed}
+  .cmt-empty{color:var(--muted);text-align:center;padding:32px 0;border:1px dashed var(--line);border-radius:var(--radius)}
+  @media(max-width:700px){.post h1{font-size:25px}.post .body{font-size:16px}.cmt-children{margin-left:8px;padding-left:10px}}
 </style>
 </head>
 <body>
@@ -1632,8 +1831,157 @@ app.get('/post/:slug', async (c) => {
   <h1>${esc(p.title)}</h1>
   <div class="meta">${esc(cat)} · ${date}</div>
   <div class="body">${renderMarkdown(p.content)}</div>
+
+  <section class="cmt" id="cmtSection">
+    <h2>评论 <span id="cmtCount" style="font-size:15px;color:var(--muted);font-weight:400"></span></h2>
+    <div class="tip">留下你的想法，也可以回复其他人的评论。无需登录，文明发言。</div>
+    <form class="cmt-form" id="cmtForm">
+      <label for="cmtName">昵称</label>
+      <input id="cmtName" type="text" maxlength="20" placeholder="怎么称呼你" required>
+      <textarea id="cmtText" maxlength="500" placeholder="说点什么吧（最多 500 字）" required></textarea>
+      <div class="cmt-hp" aria-hidden="true"><label>网站<input name="website" type="text" tabindex="-1" autocomplete="off"></label></div>
+      <div class="row">
+        <button type="submit" id="cmtSubmit">发表评论</button>
+        <span class="cmt-msg" id="cmtMsg"></span>
+      </div>
+    </form>
+    <div class="cmt-list" id="cmtList"><div class="cmt-empty">加载中…</div></div>
+  </section>
+
   <a class="back" href="/">← 返回首页</a>
 </article>
+<script>
+(function () {
+  var SLUG = ${JSON.stringify(p.slug)}
+  var $ = function (id) { return document.getElementById(id) }
+  var nameEl = $('cmtName'), textEl = $('cmtText'), msgEl = $('cmtMsg')
+  var listEl = $('cmtList'), form = $('cmtForm'), submitBtn = $('cmtSubmit')
+
+  // 昵称记忆
+  try { nameEl.value = localStorage.getItem('pn-cmt-name') || '' } catch (e) {}
+  function rememberName() { try { localStorage.setItem('pn-cmt-name', nameEl.value.trim()) } catch (e) {} }
+
+  function say(text, cls) { msgEl.textContent = text || ''; msgEl.className = 'cmt-msg' + (cls ? ' ' + cls : '') }
+  function fmt(ts) {
+    var d = new Date(ts)
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n }
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+  }
+  // 全部用 textContent 写入，评论内容不会被当成 HTML 执行
+  function buildItem(m, isChild) {
+    var item = document.createElement('div')
+    item.className = 'cmt-item' + (m.is_owner ? ' owner' : '')
+    item.setAttribute('data-id', m.id)
+    var head = document.createElement('div'); head.className = 'head'
+    var av = document.createElement('div'); av.className = 'cmt-avatar'
+    av.textContent = String(m.name || '?').trim().charAt(0).toUpperCase() || '?'
+    var n = document.createElement('span'); n.className = 'n'; n.textContent = m.name
+    head.appendChild(av); head.appendChild(n)
+    if (m.is_owner) {
+      var tag = document.createElement('span'); tag.className = 'owner-tag'; tag.textContent = '站长'
+      head.appendChild(tag)
+    }
+    var t = document.createElement('span'); t.className = 't'; t.textContent = fmt(m.created_at)
+    head.appendChild(t)
+    item.appendChild(head)
+    if (m.reply_to) {
+      var rt = document.createElement('div'); rt.className = 'reply-to'; rt.textContent = '回复 @' + m.reply_to
+      item.appendChild(rt)
+    }
+    var c = document.createElement('div'); c.className = 'c'; c.textContent = m.content
+    item.appendChild(c)
+    // 回复按钮：任意访客都能回复任意楼层
+    var act = document.createElement('button'); act.type = 'button'; act.className = 'act'; act.textContent = '回复'
+    act.onclick = function () {
+      var box = item.querySelector('.cmt-reply-form')
+      if (box) { box.classList.toggle('on'); if (box.classList.contains('on')) box.querySelector('textarea').focus() }
+    }
+    item.appendChild(act)
+
+    var box = document.createElement('div'); box.className = 'cmt-reply-form'
+    var rn = document.createElement('input'); rn.type = 'text'; rn.maxLength = 20; rn.placeholder = '你的昵称'
+    rn.value = nameEl.value
+    var rtext = document.createElement('textarea'); rtext.maxLength = 500; rtext.placeholder = '回复 @' + m.name
+    var rbtn = document.createElement('button'); rbtn.type = 'button'; rbtn.textContent = '发表回复'
+    var rmsg = document.createElement('span'); rmsg.className = 'cmt-msg'; rmsg.style.marginLeft = '10px'
+    rbtn.onclick = function () {
+      rememberName()
+      rn.value = rn.value.trim() || nameEl.value.trim()
+      submit(rn.value, rtext.value, m.id, rbtn, rmsg, box)
+    }
+    box.appendChild(rn); box.appendChild(rtext); box.appendChild(rbtn); box.appendChild(rmsg)
+    item.appendChild(box)
+    return { el: item, childrenBox: null }
+  }
+
+  function render(items) {
+    $('cmtCount').textContent = items.length ? '（' + items.length + '）' : ''
+    if (!items.length) { listEl.innerHTML = '<div class="cmt-empty">还没有评论，来抢沙发吧。</div>'; return }
+    listEl.textContent = ''
+    var byId = {}
+    items.forEach(function (m) { byId[m.id] = { data: m, built: null } })
+    var roots = []
+    items.forEach(function (m) {
+      if (m.parent_id && byId[m.parent_id]) {
+        if (!byId[m.parent_id].kids) byId[m.parent_id].kids = []
+        byId[m.parent_id].kids.push(m)
+      } else roots.push(m)
+    })
+    function attach(node, container) {
+      var b = buildItem(node, container !== listEl)
+      container.appendChild(b.el)
+      var kids = byId[node.id].kids || []
+      if (kids.length) {
+        var box = document.createElement('div'); box.className = 'cmt-children'
+        kids.forEach(function (k) { attach(k, box) })
+        b.el.appendChild(box)
+      }
+    }
+    roots.forEach(function (m) { attach(m, listEl) })
+  }
+
+  async function load() {
+    try {
+      var r = await fetch('/api/public/post-comments/' + encodeURIComponent(SLUG), { cache: 'no-store' })
+      var d = await r.json()
+      if (!Array.isArray(d.comments)) throw new Error(d.error || '读取失败')
+      render(d.comments)
+    } catch (e) { listEl.innerHTML = '<div class="cmt-empty">评论加载失败：' + String(e.message) + '</div>' }
+  }
+
+  async function submit(name, content, parentId, btn, msgNode, box) {
+    var mnode = msgNode || msgEl
+    if (!name) { mnode.textContent = '请填写昵称'; mnode.className = 'cmt-msg err'; return }
+    if (!content.trim()) { mnode.textContent = '请填写内容'; mnode.className = 'cmt-msg err'; return }
+    btn.disabled = true
+    mnode.textContent = '发布中…'
+    mnode.className = 'cmt-msg'
+    try {
+      var r = await fetch('/api/post-comments', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: SLUG, name: name, content: content, parent_id: parentId || 0,
+          website: form.querySelector('[name=website]') ? form.querySelector('[name=website]').value : '' })
+      })
+      var d = await r.json()
+      if (!r.ok || d.error) throw new Error(d.error || '发布失败')
+      if (box) { box.classList.remove('on'); box.querySelector('textarea').value = ''; mnode.textContent = '' }
+      else { textEl.value = ''; say('评论已发布', 'ok') }
+      await load()
+    } catch (e) {
+      mnode.textContent = '发布失败：' + e.message
+      mnode.className = 'cmt-msg err'
+    }
+    btn.disabled = false
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault()
+    rememberName()
+    submit(nameEl.value.trim(), textEl.value, 0, submitBtn, msgEl, null)
+  })
+  load()
+})()
+</script>
 <script src="/assets/theme.js"></script>
 </body>
 </html>`)

@@ -53,3 +53,20 @@ CREATE TABLE IF NOT EXISTS comments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_comments_msg ON comments(message_id, created_at);
+
+-- 文章评论区：每篇文章（按 slug）下可有多条评论，任意访客都能回复任意楼层。
+-- parent_id 指向被回复的评论；reply_to 存被回复者昵称，用于显示「回复 @某人」。
+CREATE TABLE IF NOT EXISTS post_comments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug       TEXT    NOT NULL,          -- 文章网址名，对应 posts.slug
+  parent_id  INTEGER NOT NULL DEFAULT 0,-- 回复哪条评论，0 = 顶层评论
+  reply_to   TEXT    NOT NULL DEFAULT '',-- 被回复者昵称，显示「回复 @某人」
+  name       TEXT    NOT NULL,          -- 评论者昵称
+  content    TEXT    NOT NULL,          -- 评论内容
+  is_owner   INTEGER NOT NULL DEFAULT 0,-- 1 = 站长
+  ip         TEXT,                     -- 限流用，不对外显示
+  ua         TEXT,                     -- 限流用，不对外显示
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_post_comments_slug ON post_comments(slug, created_at, id);
