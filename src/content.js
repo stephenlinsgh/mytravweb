@@ -14,6 +14,7 @@ const MIME = {
   js: 'text/javascript; charset=utf-8',
   mjs: 'text/javascript; charset=utf-8',
   json: 'application/json; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
   glb: 'model/gltf-binary',
   png: 'image/png',
   jpg: 'image/jpeg',

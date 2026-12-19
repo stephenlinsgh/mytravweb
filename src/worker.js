@@ -392,6 +392,18 @@ const ADMIN_PAGE = `<!doctype html>
     </div>
 
     <div class="panel">
+      <h2>搜索引擎收录</h2>
+      <div class="hint">站点已自动生成 <a href="/sitemap.xml" target="_blank" rel="noopener">sitemap.xml</a> 与 <a href="/robots.txt" target="_blank" rel="noopener">robots.txt</a>。首次收录请到 <a href="https://www.bing.com/webmasters" target="_blank" rel="noopener noreferrer">Bing Webmaster Tools</a> 验证站点并提交 sitemap；之后新发文点下面按钮即可通过 IndexNow 主动通知 Bing 抓取。</div>
+      <div class="acts" style="margin:0 0 14px">
+        <button class="btn mini" id="indexnowBtn"
+                style="background:var(--blue);color:#fff">提交给 Bing 抓取</button>
+        <span class="msg" id="indexnowMsg"></span>
+      </div>
+      <button type="button" class="btn mini" id="indexnowCopy"
+              style="background:#fff;color:var(--blue);border:1px solid var(--line)">复制 sitemap 地址</button>
+    </div>
+
+    <div class="panel">
       <h2>文章评论管理</h2>
       <div class="hint">全站文章下的评论与回复。删除不可恢复；删除某条后，它的回复会挂到上一层。</div>
       <div class="acts" style="margin:0 0 14px">
@@ -1167,6 +1179,27 @@ $('navOrderReset').onclick = function () {
   renderNavOrder()
 }
 
+// ---- 搜索引擎收录（IndexNow）----
+$('indexnowBtn').onclick = async function () {
+  var btn = this, msg = $('indexnowMsg')
+  btn.disabled = true; msg.textContent = '提交中…'; msg.className = 'msg'
+  try {
+    var d = await api('/api/admin/indexnow', { method: 'POST' })
+    if (d.error) throw new Error(d.error)
+    msg.textContent = '已通知 Bing 抓取 ' + d.submitted + ' 个页面'
+    msg.className = 'msg ok'
+  } catch (e) {
+    msg.textContent = '提交失败：' + e.message
+    msg.className = 'msg err'
+  }
+  btn.disabled = false
+}
+$('indexnowCopy').onclick = async function () {
+  var t = location.origin + '/sitemap.xml'
+  try { await navigator.clipboard.writeText(t); $('indexnowMsg').textContent = '已复制：' + t }
+  catch (e) { $('indexnowMsg').textContent = '请手动复制：' + t }
+}
+
 // 进页面先试探登录状态。
 // showApp() 只负责显示界面，拉列表是另一件事 —— 这里必须显式 load()，
 // 否则刷新后台会停在「加载中…」。
@@ -1706,6 +1739,92 @@ app.get('/api/admin/post-comments', requireAuth, async (c) => {
 })
 
 /* ==========================================================================
+   五·C、搜索引擎收录：sitemap.xml / robots.txt / IndexNow
+   --------------------------------------------------------------------------
+   sitemap 汇总全部静态页 + D1 里的文章；规范地址用无 .html 后缀的形式
+   （线上 Cloudflare 会把 .html 307 规范化成无后缀）。
+   IndexNow 让 Bing 主动来抓，不必等它自己慢慢发现。
+   ========================================================================== */
+
+const SITE_ORIGIN = 'https://stephenlinsgh.eu.cc'
+// IndexNow 密钥：静态目录里的 <key>.txt 内容必须与它一致，Bing 会来校验
+const INDEXNOW_KEY = 'e7b4c1d92f6a4853b0c7d5e1a9f26834'
+
+// 静态页规范路径：首页 + 五个栏目 + 两个独立文章页
+const STATIC_PAGES = [
+  '/', '/sports', '/notes', '/visit', '/guestbook', '/about',
+  '/note-plane-spotting', '/note-shanghai-satellite'
+]
+// 这两个 slug 有独立静态页，sitemap 里不重复列 /post/
+const STATIC_ARTICLE_SLUGS = new Set(['note-plane-spotting', 'note-shanghai-satellite'])
+
+/** 汇总站点全部可收录 URL（sitemap 和 IndexNow 共用） */
+async function collectSiteUrls(db) {
+  await ensureSchema(db)
+  const out = STATIC_PAGES.map((p) => ({ loc: SITE_ORIGIN + p }))
+  const { results } = await db.prepare('SELECT slug,updated_at FROM posts ORDER BY updated_at DESC').all()
+  for (const p of results || []) {
+    if (!p.slug || STATIC_ARTICLE_SLUGS.has(p.slug)) continue
+    out.push({
+      loc: SITE_ORIGIN + '/post/' + encodeURIComponent(p.slug),
+      lastmod: new Date(p.updated_at).toISOString().slice(0, 10)
+    })
+  }
+  return out
+}
+
+app.get('/sitemap.xml', async (c) => {
+  c.header('Cache-Control', 'public, max-age=3600')
+  c.header('Content-Type', 'application/xml; charset=utf-8')
+  const urls = await collectSiteUrls(c.env.DB)
+  const body = '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+    urls.map((u) => '  <url><loc>' + esc(u.loc) + '</loc>' +
+      (u.lastmod ? '<lastmod>' + u.lastmod + '</lastmod>' : '') + '</url>').join('\n') +
+    '\n</urlset>\n'
+  return c.body(body)
+})
+
+app.get('/robots.txt', (c) => {
+  c.header('Cache-Control', 'public, max-age=86400')
+  c.header('Content-Type', 'text/plain; charset=utf-8')
+  return c.body([
+    'User-agent: *',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /api/',
+    // 三张 GB 级原图别让爬虫拖走，正文配图仍在 /img/ 下可正常抓
+    'Disallow: /img/originals/',
+    '',
+    'Sitemap: ' + SITE_ORIGIN + '/sitemap.xml',
+    ''
+  ].join('\n'))
+})
+
+// 后台：把 sitemap 里的 URL 一次性推送给 Bing（IndexNow 协议）
+app.post('/api/admin/indexnow', requireAuth, async (c) => {
+  const urlList = (await collectSiteUrls(c.env.DB)).map((u) => u.loc)
+  const payload = {
+    host: 'stephenlinsgh.eu.cc',
+    key: INDEXNOW_KEY,
+    keyLocation: SITE_ORIGIN + '/' + INDEXNOW_KEY + '.txt',
+    urlList
+  }
+  try {
+    const r = await fetch('https://www.bing.com/indexnow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(payload)
+    })
+    const txt = (await r.text()).slice(0, 200)
+    if (!r.ok) return c.json({ error: 'Bing 返回 ' + r.status + '：' + txt }, 502)
+    return c.json({ ok: true, submitted: urlList.length })
+  } catch (e) {
+    return c.json({ error: '提交失败：' + e.message }, 502)
+  }
+})
+
+/* ==========================================================================
    六、路由：文章详情页 /post/:slug
    --------------------------------------------------------------------------
    前台文章页由 Worker 现拼 HTML，标题和正文都做了转义，
@@ -1733,6 +1852,23 @@ app.get('/post/:slug', async (c) => {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(p.title)} · 个人笔记</title>
 <meta name="description" content="${esc(p.summary || p.title)}">
+<link rel="canonical" href="${SITE_ORIGIN}/post/${encodeURIComponent(p.slug)}">
+<meta property="og:type" content="article">
+<meta property="og:title" content="${esc(p.title)} · 个人笔记">
+<meta property="og:description" content="${esc(p.summary || p.title)}">
+<meta property="og:url" content="${SITE_ORIGIN}/post/${encodeURIComponent(p.slug)}">
+<meta property="og:site_name" content="个人笔记">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Article',
+    headline: p.title,
+    description: p.summary || p.title,
+    datePublished: new Date(p.created_at).toISOString(),
+    dateModified: new Date(p.updated_at).toISOString(),
+    mainEntityOfPage: SITE_ORIGIN + '/post/' + encodeURIComponent(p.slug),
+    author: { '@type': 'Person', name: 'Stephenlin' }
+  }).replace(/</g, '\\u003c')}</script>
 <link rel="stylesheet" href="/assets/style.css">
 <script>(function(){var t=null;try{t=localStorage.getItem('pn-theme')}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.setAttribute('data-theme',t)})();</script>
 <style>
