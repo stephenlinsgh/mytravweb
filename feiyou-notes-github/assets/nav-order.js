@@ -30,3 +30,39 @@
     })
     .catch(function () {})
 })()
+
+/**
+ * 彩蛋：连点导航栏「关于」5 次，进入独立的尺规作图板 /compass/
+ * ---------------------------------------------------------------------------
+ * 用 sessionStorage 累计次数（同源同标签页跨页面保留），20 秒内有效，
+ * 超时或未达标自动重新计数。前几次点击照常跳转，不破坏正常导航；
+ * 第 5 次拦截默认行为改道。达成后清空计数，可重复触发。
+ */
+;(function () {
+  var nav = document.querySelector('.nav-links')
+  if (!nav) return
+  var KEY = 'pn-egg-compass', GAP = 20000, NEED = 5
+  // 已经在关于页时，前 4 次点击不刷新页面，让连点更顺
+  var onAbout = /^\/(about|about\.html)\/?$/.test(location.pathname)
+
+  nav.addEventListener('click', function (e) {
+    var t = e.target
+    var a = t && t.closest ? t.closest('a[data-module="about"]') : null
+    if (!a || !nav.contains(a)) return
+
+    var now = Date.now(), state = null
+    try { state = JSON.parse(sessionStorage.getItem(KEY) || 'null') } catch (err) {}
+    if (!state || now - state.t > GAP) state = { n: 0, t: now }
+    state.n += 1
+    state.t = now
+
+    if (state.n >= NEED) {
+      try { sessionStorage.removeItem(KEY) } catch (err) {}
+      e.preventDefault()
+      location.href = '/compass/'
+      return
+    }
+    try { sessionStorage.setItem(KEY, JSON.stringify(state)) } catch (err) {}
+    if (onAbout) e.preventDefault()
+  }, true)
+})()
